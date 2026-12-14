@@ -24,7 +24,17 @@ pub fn serialize_summary<S: Serializer>(
         }
         Ok(url) => match crate::modules::codex_proxy_node_parser::parse_node_link(raw) {
             Ok(outbound) => {
-                serde_json::json!({"protocol":url.scheme().to_uppercase(),"server":outbound["server"],"port":outbound["server_port"]})
+                let ep = if outbound["type"] == "mihomo" {
+                    &outbound["proxy"]
+                } else {
+                    &outbound
+                };
+                let port = ep
+                    .get("port")
+                    .or_else(|| ep.get("server_port"))
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null);
+                serde_json::json!({"protocol":url.scheme().to_uppercase(),"server":ep["server"],"port":port})
             }
             Err(_) => serde_json::json!({"protocol":"UNKNOWN"}),
         },

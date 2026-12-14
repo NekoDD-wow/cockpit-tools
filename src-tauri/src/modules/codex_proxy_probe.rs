@@ -9,7 +9,7 @@ use std::{
 use tokio::sync::{watch, Semaphore};
 
 static PROBES: Semaphore = Semaphore::const_new(4);
-static LATENCY_PROBES: Semaphore = Semaphore::const_new(3);
+static LATENCY_PROBES: Semaphore = Semaphore::const_new(24);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,12 +19,38 @@ pub struct LatencyResult {
 }
 
 /// Explicit latency checks never use account tokens or modify active tunnels.
+/// Catalog bindings reuse the warm pooled latency engine so single-node re-tests
+/// finish in <1s without cold-spawning Mihomo.
+#[allow(dead_code)]
 pub async fn latency_resource(input: String, test_url: String) -> Result<LatencyResult, String> {
     let test_url = super::codex_proxy_engine::validate_delay_url(&test_url)?;
     let _permit = LATENCY_PROBES
         .try_acquire()
         .map_err(|_| "PROXY_PROBE_BUSY")?;
-    tokio::time::timeout(Duration::from_secs(10), async {
+    if let Some(result) =
+        super::codex_proxy_latency_pool::try_measure_binding_via_pool(&input, &test_url).await?
+    {
+        return Ok(result);
+    }
+    latency_resource_direct_inner(input, test_url).await
+}
+
+pub(crate) async fn latency_resource_direct(
+    input: String,
+    test_url: String,
+) -> Result<LatencyResult, String> {
+    let test_url = super::codex_proxy_engine::validate_delay_url(&test_url)?;
+    let _permit = LATENCY_PROBES
+        .try_acquire()
+        .map_err(|_| "PROXY_PROBE_BUSY")?;
+    latency_resource_direct_inner(input, test_url).await
+}
+
+async fn latency_resource_direct_inner(
+    input: String,
+    test_url: String,
+) -> Result<LatencyResult, String> {
+    tokio::time::timeout(Duration::from_secs(20), async {
         let tunnel = crate::modules::codex_proxy_engine::start_latency(&input).await?;
         let result = tunnel.controller().measure_delay(&test_url).await;
         if result.is_err() {

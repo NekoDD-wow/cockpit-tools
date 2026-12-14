@@ -221,7 +221,10 @@ fn format_command_preview(command: &Command) -> String {
         .map(|arg| {
             let arg = arg.to_string_lossy();
             if let Some((key, _)) = arg.split_once('=') {
-                if key.eq_ignore_ascii_case("NO_PROXY") || key == "--proxy-bypass-list" {
+                if key.eq_ignore_ascii_case("NO_PROXY")
+                    || key == "--proxy-bypass-list"
+                    || key == "--host-resolver-rules"
+                {
                     return format!("{key}=<redacted>");
                 }
             }
@@ -2056,12 +2059,45 @@ fn managed_desktop_proxy_env_pairs(port: u16) -> Vec<(&'static str, String)> {
     pairs
 }
 
+const MANAGED_ELECTRON_DISABLE_QUIC: &str = "--disable-quic";
+
+fn build_managed_host_resolver_rules(direct_hosts: &[String]) -> String {
+    let mut rules = String::from(
+        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE ::1",
+    );
+    for rule in direct_hosts {
+        if rule.parse::<std::net::IpAddr>().is_ok() || rule.contains('/') {
+            continue;
+        }
+        let host = rule
+            .trim()
+            .trim_start_matches("*.")
+            .trim_start_matches('.')
+            .trim_end_matches('.');
+        if host.is_empty()
+            || matches!(host, "localhost" | "127.0.0.1" | "::1")
+            || host
+                .chars()
+                .any(|ch| ch.is_whitespace() || ch.is_control() || matches!(ch, ',' | ';' | '"' | '\''))
+        {
+            continue;
+        }
+        rules.push_str(&format!(" , EXCLUDE {host} , EXCLUDE *.{host}"));
+    }
+    rules
+}
+
 fn append_managed_desktop_proxy_args(args: &mut Vec<String>, port: u16, direct_hosts: &[String]) {
-    append_electron_proxy_args_with_direct_hosts(
+    let merged_direct_hosts = append_electron_proxy_args_with_direct_hosts(
         args,
         &format!("socks5://127.0.0.1:{port}"),
         direct_hosts,
     );
+    // Prevent Chromium from resolving proxied domains via Windows DNS (FlClash TUN Fake-IP)
+    // or leaking UDP/QUIC outside the managed SOCKS5 entry, while keeping localhost and
+    // user-configured direct hosts resolvable locally.
+    args.push(build_managed_host_resolver_rules(&merged_direct_hosts));
+    args.push(MANAGED_ELECTRON_DISABLE_QUIC.into());
 }
 
 pub(crate) fn account_proxy_env_pairs(proxy_url: &str) -> Vec<(&'static str, String)> {
@@ -2189,10 +2225,10 @@ fn append_electron_proxy_args_with_direct_hosts(
     args: &mut Vec<String>,
     proxy_url: &str,
     direct_hosts: &[String],
-) {
+) -> Vec<String> {
     let proxy_url = proxy_url.trim();
     if proxy_url.is_empty() {
-        return;
+        return Vec::new();
     }
     let extra_direct_hosts = super::codex_proxy_direct_hosts::extract_from_electron_args(args);
     let merged_direct_hosts =
@@ -2204,6 +2240,7 @@ fn append_electron_proxy_args_with_direct_hosts(
         "--proxy-bypass-list={}",
         super::codex_proxy_direct_hosts::chromium_rules(&merged_direct_hosts)
     ));
+    merged_direct_hosts
 }
 
 fn clear_electron_proxy_args(args: &mut Vec<String>) {
@@ -2217,11 +2254,19 @@ fn clear_electron_proxy_args(args: &mut Vec<String>) {
             "--proxy-bypass-list",
             "--no-proxy-server",
             "--proxy-auto-detect",
+            "--host-resolver-rules",
+            "--disable-quic",
         ]
         .contains(&name)
         {
             if !arg.contains('=')
-                && ["--proxy-server", "--proxy-pac-url", "--proxy-bypass-list"].contains(&name)
+                && [
+                    "--proxy-server",
+                    "--proxy-pac-url",
+                    "--proxy-bypass-list",
+                    "--host-resolver-rules",
+                ]
+                .contains(&name)
                 && iter.peek().is_some_and(|next| !next.starts_with('-'))
             {
                 iter.next();
@@ -2455,10 +2500,12 @@ mod antigravity_proxy_launch_tests {
             "--remote-debugging-port=9222",
             "--proxy-server=socks5://127.0.0.1:41800",
             "--proxy-bypass-list=localhost;127.0.0.1;[::1];corp.internal;*.corp.internal",
+            "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE ::1 , EXCLUDE corp.internal , EXCLUDE *.corp.internal",
+            "--disable-quic",
             "--",
             "/tmp/project",
         ]);
-        let direct = antigravity_desktop_launch_args(&args, &AntigravityLaunchProxy::Direct);
+        let direct = antigravity_desktop_launch_args(&managed, &AntigravityLaunchProxy::Direct);
         assert_eq!(direct, [
             "--remote-debugging-address=127.0.0.1",
             "--remote-debugging-port=9222",
@@ -2466,5 +2513,44 @@ mod antigravity_proxy_launch_tests {
             "--",
             "/tmp/project",
         ]);
+    }
+
+    #[test]
+    fn clear_electron_proxy_args_removes_host_resolver_rules_and_disable_quic() {
+        let mut args = [
+            "--user-data-dir=/tmp/profile",
+            "--proxy-server",
+            "socks5://127.0.0.1:41800",
+            "--host-resolver-rules",
+            "MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE ::1",
+            "--disable-quic",
+            "--proxy-bypass-list=localhost;127.0.0.1",
+            "--enable-logging",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        clear_electron_proxy_args(&mut args);
+        assert_eq!(args, ["--user-data-dir=/tmp/profile", "--enable-logging"]);
+
+        // Re-applying managed proxy args never duplicates host-resolver-rules or disable-quic,
+        // excludes localhost / ::1 / domain direct hosts, and skips IP/CIDR entries.
+        let direct_hosts = [
+            "10.0.0.1".to_string(),
+            "192.168.0.0/16".to_string(),
+            "internal.example".to_string(),
+        ];
+        append_managed_desktop_proxy_args(&mut args, 41801, &direct_hosts);
+        append_managed_desktop_proxy_args(&mut args, 41802, &direct_hosts);
+        assert_eq!(
+            args,
+            [
+                "--user-data-dir=/tmp/profile",
+                "--enable-logging",
+                "--proxy-server=socks5://127.0.0.1:41802",
+                "--proxy-bypass-list=localhost;127.0.0.1;[::1];10.0.0.1;192.168.0.0/16;internal.example;*.internal.example",
+                "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE ::1 , EXCLUDE internal.example , EXCLUDE *.internal.example",
+                "--disable-quic",
+            ]
+        );
     }
 }

@@ -12,12 +12,21 @@ pub fn native_protocol(kind: &str) -> bool {
     !kind.is_empty()
         && kind.len() <= 64
         && kind.as_bytes()[0].is_ascii_lowercase()
-        && kind.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !matches!(
             kind,
-            "direct" | "reject" | "dns" | "rematch"
-                | "pass" | "pass-rule" | "compatible"
-                | "tailscale" | "zerotier" | "easytier"
+            "direct"
+                | "reject"
+                | "dns"
+                | "rematch"
+                | "pass"
+                | "pass-rule"
+                | "compatible"
+                | "tailscale"
+                | "zerotier"
+                | "easytier"
         )
 }
 
@@ -44,15 +53,14 @@ fn bounded_parameters(value: &Value, depth: usize) -> Result<(), String> {
                 let key = key.to_ascii_lowercase().replace('_', "-");
                 if matches!(
                     key.as_str(),
-                    "detour"
-                        | "bind-interface"
-                        | "config-path"
-                        | "client-cert"
-                        | "client-key"
+                    "detour" | "bind-interface" | "config-path" | "client-cert" | "client-key"
                 ) {
                     return Err(UNSUPPORTED.into());
                 }
-                if ["skip-cert-verify", "insecure"].contains(&key.as_str()) && !value.is_boolean() {
+                if ["skip-cert-verify", "insecure"].contains(&key.as_str())
+                    && !value.is_boolean()
+                    && !value.is_null()
+                {
                     return Err(INVALID.into());
                 }
                 // TLS/SSH certificate material may be inline PEM or local paths.
@@ -60,12 +68,16 @@ fn bounded_parameters(value: &Value, depth: usize) -> Result<(), String> {
                 // are blocked by native_protocol. Encoded WireGuard/MASQUE keys
                 // are consumed directly by those adapters, never as file names.
                 if matches!(key.as_str(), "certificate" | "private-key" | "ca" | "ca-str") {
-                    let raw = value.as_str().ok_or(INVALID)?;
-                    let encoded_key = key == "private-key"
-                        && matches!(map.get("type").and_then(Value::as_str), Some("wireguard" | "masque"));
-                    if !raw.is_empty() && !raw.starts_with("-----BEGIN ") && !encoded_key
-                    {
-                        return Err(UNSUPPORTED.into());
+                    if !value.is_null() {
+                        let raw = value.as_str().ok_or(INVALID)?;
+                        let encoded_key = key == "private-key"
+                            && matches!(
+                                map.get("type").and_then(Value::as_str),
+                                Some("wireguard" | "masque")
+                            );
+                        if !raw.is_empty() && !raw.starts_with("-----BEGIN ") && !encoded_key {
+                            return Err(UNSUPPORTED.into());
+                        }
                     }
                 }
                 bounded_parameters(value, depth + 1)?;
@@ -92,19 +104,23 @@ pub fn validate_native_proxy(proxy: &Value) -> Result<(), String> {
         return Err(UNSUPPORTED.into());
     }
     bounded_parameters(proxy, 0)?;
-    if let Some(dialer) = proxy.get("dialer-proxy") {
-        if !dialer.as_str().is_some_and(|s| s.is_empty() || super::short_text(s)) {
+    if let Some(dialer) = proxy.get("dialer-proxy").filter(|v| !v.is_null()) {
+        if !dialer
+            .as_str()
+            .is_some_and(|s| s.is_empty() || super::short_text(s))
+        {
             return Err(INVALID.into());
         }
     }
     // The pinned engine decodes native protocol parameters and ignores unknown
-    // subscription metadata. Keeping a second option whitelist here rejects
-    // valid configurations as upstream adapters evolve. Preserve all parameters
-    // after the recursive host safety boundary above; let Mihomo validate their
-    // protocol semantics when its configuration is prepared.
+    // subscription metadata (including modern Mihomo v1.19+ fields such as `anytls`,
+    // `reality-opts.support-x25519mlkem768`, `hysteria2` `ports`/`mport`,
+    // int/str/null `up`/`down`, `flow: null`, VLESS `alterId`/`cipher`/`encryption`,
+    // and host-injected `interface-name`). Preserve all parameters after the
+    // recursive host safety boundary above.
     if proxy
         .get("skip-cert-verify")
-        .is_some_and(|v| !v.is_boolean())
+        .is_some_and(|v| !v.is_boolean() && !v.is_null())
     {
         return Err(INVALID.into());
     }
@@ -122,8 +138,12 @@ pub fn validate_native_proxy(proxy: &Value) -> Result<(), String> {
     if let Some(query) = proxy
         .get("ech-opts")
         .and_then(|e| e.get("query-server-name"))
+        .filter(|v| !v.is_null())
     {
-        if !query.as_str().is_some_and(super::valid_dns_name) {
+        if !query
+            .as_str()
+            .is_some_and(|s| s.is_empty() || super::valid_dns_name(s))
+        {
             return Err(INVALID.into());
         }
     }
@@ -142,6 +162,10 @@ pub fn validate_native_group(group: &Value, frozen: bool) -> Result<(), String> 
         "name",
         "type",
         "proxies",
+        "use",
+        "filter",
+        "exclude-filter",
+        "exclude-type",
         "url",
         "interval",
         "timeout",
@@ -153,6 +177,8 @@ pub fn validate_native_group(group: &Value, frozen: bool) -> Result<(), String> 
         "icon",
         "tolerance",
         "strategy",
+        "enable",
+        "interface-name",
         "include-all",
         "include-all-proxies",
         "include-all-providers",
@@ -160,16 +186,16 @@ pub fn validate_native_group(group: &Value, frozen: bool) -> Result<(), String> 
         "interrupt-exist-connections",
         "default-selected",
     ];
-    if map.keys().any(|k| !allowed.contains(&k.as_str())) {
+    if frozen && map.keys().any(|k| !allowed.contains(&k.as_str())) {
         return Err(UNSUPPORTED.into());
     }
     if group
         .get("interrupt-exist-connections")
-        .is_some_and(|v| v != false)
+        .is_some_and(|v| v != false && !v.is_null())
     {
         return Err(UNSUPPORTED.into());
     }
-    if let Some(default) = group.get("default-selected") {
+    if let Some(default) = group.get("default-selected").filter(|v| !v.is_null()) {
         if !default.as_str().is_some_and(super::short_text)
             || (frozen
                 && !group["proxies"]
@@ -179,7 +205,10 @@ pub fn validate_native_group(group: &Value, frozen: bool) -> Result<(), String> 
             return Err(INVALID.into());
         }
     }
-    if group.get("empty-fallback").is_some_and(|v| v != "REJECT") {
+    if group
+        .get("empty-fallback")
+        .is_some_and(|v| v != "REJECT" && !v.is_null())
+    {
         return Err(UNSUPPORTED.into());
     }
     if frozen
@@ -193,12 +222,13 @@ pub fn validate_native_group(group: &Value, frozen: bool) -> Result<(), String> 
     {
         return Err(UNSUPPORTED.into());
     }
-    if let Some(url) = group.get("url") {
+    if let Some(url) = group.get("url").filter(|v| !v.is_null()) {
         super::test_url(url.as_str().ok_or(INVALID)?)?;
     }
     for key in ["interval", "timeout", "max-failed-times", "tolerance"] {
         if group
             .get(key)
+            .filter(|v| !v.is_null())
             .is_some_and(|v| !v.as_u64().is_some_and(|v| v <= 120_000))
         {
             return Err(INVALID.into());
@@ -208,17 +238,22 @@ pub fn validate_native_group(group: &Value, frozen: bool) -> Result<(), String> 
         "lazy",
         "hidden",
         "disable-udp",
+        "enable",
         "include-all",
         "include-all-proxies",
         "include-all-providers",
     ] {
-        if group.get(key).is_some_and(|v| !v.is_boolean()) {
+        if group
+            .get(key)
+            .filter(|v| !v.is_null())
+            .is_some_and(|v| !v.is_boolean())
+        {
             return Err(INVALID.into());
         }
     }
-    if let Some(members) = group.get("proxies") {
+    if let Some(members) = group.get("proxies").filter(|v| !v.is_null()) {
         let members = members.as_array().ok_or(INVALID)?;
-        if members.len() > 4096
+        if members.len() > 8192
             || members
                 .iter()
                 .any(|v| !v.as_str().is_some_and(super::short_text))
@@ -289,9 +324,17 @@ pub fn runtime_parts(input: Value) -> Result<(Vec<Value>, Vec<Value>), String> {
         let name = proxy["name"].as_str().ok_or(INVALID)?;
         if !super::short_text(name)
             || super::is_builtin_name(name)
-            || graph.insert(name.into(), proxy.get("dialer-proxy")
-                .and_then(Value::as_str).filter(|s| !s.is_empty() && *s != "DIRECT")
-                .map(|s| vec![s.to_owned()]).unwrap_or_default()).is_some()
+            || graph
+                .insert(
+                    name.into(),
+                    proxy
+                        .get("dialer-proxy")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty() && *s != "DIRECT")
+                        .map(|s| vec![s.to_owned()])
+                        .unwrap_or_default(),
+                )
+                .is_some()
         {
             return Err(INVALID.into());
         }
@@ -461,4 +504,69 @@ fn legacy_proxy(old: &Value, tag: &str) -> Result<Value, String> {
     }
     validate_native_proxy(&proxy)?;
     Ok(proxy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_modern_mihomo_v119_proxies_and_groups() {
+        let anytls = json!({
+            "name": "anytls-node",
+            "type": "anytls",
+            "server": "example.invalid",
+            "port": 443,
+            "password": "secret",
+            "sni": "example.invalid",
+            "interface-name": "Ethernet",
+            "ech-opts": { "enable": false, "query-server-name": "" }
+        });
+        assert!(validate_native_proxy(&anytls).is_ok());
+
+        let vless = json!({
+            "name": "vless-mlkem",
+            "type": "vless",
+            "server": "example.invalid",
+            "port": 443,
+            "uuid": "00000000-0000-4000-8000-000000000001",
+            "flow": null,
+            "alterId": 0,
+            "cipher": "auto",
+            "encryption": "none",
+            "reality-opts": {
+                "public-key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                "short-id": "0123",
+                "support-x25519mlkem768": true
+            }
+        });
+        assert!(validate_native_proxy(&vless).is_ok());
+
+        let hy2 = json!({
+            "name": "hy2-hop",
+            "type": "hysteria2",
+            "server": "example.invalid",
+            "port": 443,
+            "ports": "20000-30000",
+            "mport": "20000-30000",
+            "up": null,
+            "down": 200,
+            "password": "secret"
+        });
+        assert!(validate_native_proxy(&hy2).is_ok());
+
+        let group = json!({
+            "name": "Auto",
+            "type": "fallback",
+            "enable": true,
+            "tolerance": 80,
+            "include-all": true,
+            "filter": "(?i)HK|JP",
+            "exclude-filter": "^(?i)(?!.*(HK|JP)).*$",
+            "exclude-type": "http",
+            "use": ["Provider_01"],
+            "proxies": ["vless-mlkem"]
+        });
+        assert!(validate_native_group(&group, false).is_ok());
+    }
 }

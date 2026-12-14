@@ -9,8 +9,10 @@ use tokio::sync::watch;
 
 type CheckResult = Result<(), String>;
 
-/// Concurrent clicks share one bounded disk/version check. Completed results are
-/// not cached: removal, damage, or a completed repair is observed on the next operation.
+/// Concurrent clicks share one bounded disk/version check. Verified digests and
+/// version checks are cached by `(PathBuf, mtime_nanos, file_len)` inside the
+/// installer and engine modules so removal, tampering, or reinstall is still
+/// observed immediately without repeating SHA-256 or `mihomo -v` spawns.
 #[derive(Default)]
 struct Checks(Mutex<Option<watch::Receiver<Option<CheckResult>>>>);
 static CHECKS: LazyLock<Checks> = LazyLock::new(Checks::default);

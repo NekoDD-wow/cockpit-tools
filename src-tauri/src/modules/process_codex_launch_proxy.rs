@@ -94,3 +94,53 @@ pub(crate) fn proxy_environment_for_check(proxy: &CodexLaunchProxy) -> std::coll
     }
     result
 }
+
+#[cfg(test)]
+mod codex_launch_proxy_tests {
+    use super::*;
+
+    #[test]
+    fn managed_codex_proxy_injects_fake_ip_and_quic_isolation_and_direct_clears_them() {
+        let mut args = vec![
+            "--remote-debugging-port=9222".to_string(),
+            "--proxy-server=http://127.0.0.1:7890".to_string(),
+            "--host-resolver-rules=MAP * 127.0.0.1".to_string(),
+            "--disable-quic".to_string(),
+        ];
+
+        CodexLaunchProxy::Managed(41900).append_electron_args(&mut args);
+        assert_eq!(args[0], "--remote-debugging-port=9222");
+        assert!(args.iter().any(|arg| arg == "--proxy-server=socks5://127.0.0.1:41900"));
+        assert!(args
+            .iter()
+            .any(|arg| arg.starts_with("--proxy-bypass-list=localhost;127.0.0.1;[::1]")));
+        assert_eq!(
+            args.iter()
+                .filter(|arg| {
+                    arg.starts_with(
+                        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1 , EXCLUDE localhost , EXCLUDE ::1",
+                    )
+                })
+                .count(),
+            1
+        );
+        assert_eq!(
+            args.iter().filter(|arg| arg.as_str() == "--disable-quic").count(),
+            1
+        );
+
+        CodexLaunchProxy::Direct.append_electron_args(&mut args);
+        assert_eq!(args, vec!["--remote-debugging-port=9222", "--no-proxy-server"]);
+    }
+
+    #[test]
+    fn client_defaults_preserves_existing_electron_args_unchanged() {
+        let mut args = vec![
+            "--custom-flag".to_string(),
+            "--host-resolver-rules=MAP example.invalid 127.0.0.1".to_string(),
+        ];
+        let expected = args.clone();
+        CodexLaunchProxy::ClientDefaults.append_electron_args(&mut args);
+        assert_eq!(args, expected);
+    }
+}

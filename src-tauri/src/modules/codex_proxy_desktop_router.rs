@@ -612,12 +612,290 @@ async fn dial_observed(
     }
 }
 
-/// 未绑定账号的出口沿用客户端原本的直连结果：直接连目标主机名，不改写地址。
+/// 未绑定账号的出口沿用客户端原本的直连结果；当全局 TUN 旁路启用时，
+/// 通过物理网卡接口绑定出站连接，并过滤/重解析 FlClash Fake-IP (`198.18.0.0/15`)。
 async fn connect_direct(destination: &Destination) -> Result<BoxIo, String> {
-    let stream = TcpStream::connect((destination.host.as_str(), destination.port))
-        .await
+    let bypass = super::codex_proxy_network::NetworkOptions::default().resolve_tun_bypass();
+    connect_direct_with_bypass(destination, &bypass).await
+}
+
+async fn connect_direct_with_bypass(
+    destination: &Destination,
+    bypass: &super::codex_proxy_network::ResolvedTunBypass,
+) -> Result<BoxIo, String> {
+    let Some(if_index) = bypass.bypass_active.then_some(bypass.physical_if_index).flatten() else {
+        let stream = TcpStream::connect((destination.host.as_str(), destination.port))
+            .await
+            .map_err(|e| diagnostics::io_failed("direct_tcp_connect", &e))?;
+        return Ok(Box::new(stream));
+    };
+
+    let host = destination
+        .host
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        if super::codex_proxy_windows_net::is_fake_ip(ip) {
+            logger::log_warn("[CodexProxy] 直连目标命中 Fake-IP 网段，已阻止通过物理网卡直连");
+            return Err("PROXY_FAKE_IP_BLOCKED".into());
+        }
+        let addr = std::net::SocketAddr::new(ip, destination.port);
+        let stream = if ip.is_loopback() {
+            TcpStream::connect(addr).await
+        } else {
+            connect_tcp_bound_with_fallback(addr, if_index).await
+        }
         .map_err(|e| diagnostics::io_failed("direct_tcp_connect", &e))?;
-    Ok(Box::new(stream))
+        return Ok(Box::new(stream));
+    }
+
+    let resolved: Vec<std::net::SocketAddr> =
+        match tokio::net::lookup_host((host, destination.port)).await {
+            Ok(iter) => iter.collect(),
+            Err(err) => {
+                // Attempt Fake-IP-immune DoH over physical NIC before failing.
+                let doh_ips = resolve_via_bound_doh(host, if_index).await;
+                if doh_ips.is_empty() {
+                    return Err(diagnostics::io_failed("direct_tcp_connect", &err).to_string());
+                }
+                doh_ips
+                    .into_iter()
+                    .map(|ip| std::net::SocketAddr::new(ip, destination.port))
+                    .collect()
+            }
+        };
+
+    let (mut candidates, saw_fake_ip) = filter_non_fake_ip_addrs(&resolved);
+    if candidates.is_empty() && saw_fake_ip {
+        logger::log_warn("[CodexProxy] 系统 DNS 返回 Fake-IP，改用物理网卡 DoH 解析直连目标");
+        let doh_ips = resolve_via_bound_doh(host, if_index).await;
+        candidates = doh_ips
+            .into_iter()
+            .map(|ip| std::net::SocketAddr::new(ip, destination.port))
+            .collect();
+        if candidates.is_empty() {
+            return Err("PROXY_FAKE_IP_BLOCKED".into());
+        }
+    }
+
+    if candidates.is_empty() {
+        let stream = TcpStream::connect((host, destination.port))
+            .await
+            .map_err(|e| diagnostics::io_failed("direct_tcp_connect", &e))?;
+        return Ok(Box::new(stream));
+    }
+
+    let mut last_err = None;
+    for addr in candidates {
+        let result = if addr.ip().is_loopback() {
+            TcpStream::connect(addr).await
+        } else {
+            connect_tcp_bound_with_fallback(addr, if_index).await
+        };
+        match result {
+            Ok(stream) => return Ok(Box::new(stream)),
+            Err(err) => last_err = Some(err),
+        }
+    }
+
+    Err(diagnostics::io_failed(
+        "direct_tcp_connect",
+        &last_err.unwrap_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotConnected, "direct connect failed")
+        }),
+    )
+    .to_string())
+}
+
+fn filter_non_fake_ip_addrs(
+    addrs: &[std::net::SocketAddr],
+) -> (Vec<std::net::SocketAddr>, bool) {
+    let mut valid = Vec::with_capacity(addrs.len());
+    let mut saw_fake = false;
+    for &addr in addrs {
+        if super::codex_proxy_windows_net::is_fake_ip(addr.ip()) {
+            saw_fake = true;
+        } else {
+            valid.push(addr);
+        }
+    }
+    (valid, saw_fake)
+}
+
+#[cfg(windows)]
+fn socket2_into_tokio_tcp_socket(socket: socket2::Socket) -> tokio::net::TcpSocket {
+    use std::os::windows::io::{FromRawSocket, IntoRawSocket};
+    unsafe { tokio::net::TcpSocket::from_raw_socket(socket.into_raw_socket()) }
+}
+
+#[cfg(unix)]
+fn socket2_into_tokio_tcp_socket(socket: socket2::Socket) -> tokio::net::TcpSocket {
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+    unsafe { tokio::net::TcpSocket::from_raw_fd(socket.into_raw_fd()) }
+}
+
+async fn connect_tcp_bound(
+    addr: std::net::SocketAddr,
+    if_index: u32,
+) -> std::io::Result<TcpStream> {
+    let domain = if addr.is_ipv6() {
+        socket2::Domain::IPV6
+    } else {
+        socket2::Domain::IPV4
+    };
+    let socket =
+        socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
+    socket.set_nonblocking(true)?;
+    super::codex_proxy_windows_net::bind_socket_to_interface(&socket, if_index, addr.is_ipv6())?;
+    let tcp_socket = socket2_into_tokio_tcp_socket(socket);
+    tcp_socket.connect(addr).await
+}
+
+async fn connect_tcp_bound_with_fallback(
+    addr: std::net::SocketAddr,
+    if_index: u32,
+) -> std::io::Result<TcpStream> {
+    let domain = if addr.is_ipv6() {
+        socket2::Domain::IPV6
+    } else {
+        socket2::Domain::IPV4
+    };
+    let prepared = socket2::Socket::new(domain, socket2::Type::STREAM, Some(socket2::Protocol::TCP))
+        .and_then(|socket| {
+            socket.set_nonblocking(true)?;
+            super::codex_proxy_windows_net::bind_socket_to_interface(
+                &socket,
+                if_index,
+                addr.is_ipv6(),
+            )?;
+            Ok(socket)
+        });
+    match prepared {
+        Ok(socket) => {
+            let tcp_socket = socket2_into_tokio_tcp_socket(socket);
+            match tcp_socket.connect(addr).await {
+                Ok(stream) => Ok(stream),
+                Err(err) => {
+                    logger::log_warn(&format!(
+                        "[CodexProxy] 物理网卡直连失败，尝试回退标准直连: if_index={if_index}, kind={:?}",
+                        err.kind()
+                    ));
+                    TcpStream::connect(addr).await
+                }
+            }
+        }
+        Err(err) => {
+            logger::log_warn(&format!(
+                "[CodexProxy] 物理网卡接口绑定失败，回退标准直连: if_index={if_index}, kind={:?}",
+                err.kind()
+            ));
+            TcpStream::connect(addr).await
+        }
+    }
+}
+
+async fn load_tls_config() -> Result<Arc<ClientConfig>, String> {
+    TLS_CONFIG
+        .get_or_try_init(|| async {
+            tokio::task::spawn_blocking(|| {
+                let certs = rustls_native_certs::load_native_certs().certs;
+                let mut roots = RootCertStore::empty();
+                roots.add_parsable_certificates(certs);
+                if roots.is_empty() {
+                    return Err("PROXY_CONNECT_FAILED".to_string());
+                }
+                Ok(Arc::new(
+                    ClientConfig::builder()
+                        .with_root_certificates(roots)
+                        .with_no_client_auth(),
+                ))
+            })
+            .await
+            .map_err(|_| "PROXY_CONNECT_FAILED".to_string())?
+        })
+        .await
+        .cloned()
+}
+
+/// Resolve a domain over IP-literal DoH (`223.5.5.5` / `1.1.1.1`) via a physical-NIC-bound
+/// TLS socket, bypassing FlClash TUN port-53 Fake-IP hijacking.
+async fn resolve_via_bound_doh(host: &str, if_index: u32) -> Vec<IpAddr> {
+    const DOH_ENDPOINTS: [(Ipv4Addr, &str, &str); 2] = [
+        (Ipv4Addr::new(223, 5, 5, 5), "223.5.5.5", "/resolve"),
+        (Ipv4Addr::new(1, 1, 1, 1), "1.1.1.1", "/dns-query"),
+    ];
+    let Ok(tls_config) = load_tls_config().await else {
+        return Vec::new();
+    };
+    let encoded_host = urlencoding::encode(host);
+
+    for (ip, host_header, path) in DOH_ENDPOINTS {
+        let endpoint = std::net::SocketAddr::new(IpAddr::V4(ip), 443);
+        let attempt = tokio::time::timeout(Duration::from_secs(3), async {
+            let tcp = connect_tcp_bound(endpoint, if_index).await.ok()?;
+            let server_name = ServerName::from(ip);
+            let mut tls = TlsConnector::from(tls_config.clone())
+                .connect(server_name, tcp)
+                .await
+                .ok()?;
+            let req = format!(
+                "GET {path}?name={encoded_host}&type=A HTTP/1.0\r\nHost: {host_header}\r\nAccept: application/dns-json\r\nConnection: close\r\n\r\n"
+            );
+            tls.write_all(req.as_bytes()).await.ok()?;
+            let mut raw = Vec::with_capacity(2048);
+            let mut limited = tls.take(64 * 1024);
+            limited.read_to_end(&mut raw).await.ok()?;
+            Some(parse_doh_json_answers(&raw))
+        })
+        .await;
+
+        if let Ok(Some(ips)) = attempt {
+            if !ips.is_empty() {
+                return ips;
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn parse_doh_json_answers(http_response: &[u8]) -> Vec<IpAddr> {
+    let body = match http_response.windows(4).position(|w| w == b"\r\n\r\n") {
+        Some(pos) => &http_response[pos + 4..],
+        None => http_response,
+    };
+    let Ok(text) = std::str::from_utf8(body) else {
+        return Vec::new();
+    };
+    let Some(start) = text.find('{') else {
+        return Vec::new();
+    };
+    let Some(end) = text.rfind('}') else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text[start..=end]) else {
+        return Vec::new();
+    };
+    let Some(answers) = value.get("Answer").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut ips = Vec::new();
+    for answer in answers {
+        let record_type = answer.get("type").and_then(serde_json::Value::as_u64);
+        if !matches!(record_type, Some(1 | 28)) {
+            continue;
+        }
+        if let Some(ip) = answer
+            .get("data")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|raw| raw.trim().parse::<IpAddr>().ok())
+        {
+            if !super::codex_proxy_windows_net::is_fake_ip(ip) {
+                ips.push(ip);
+            }
+        }
+    }
+    ips
 }
 
 async fn read_socks_request<S>(client: &mut S) -> Result<Destination, String>
@@ -716,26 +994,7 @@ async fn connect_via_proxy(proxy_url: &str, target: &Destination) -> Result<(Box
     let stream = match url.scheme() {
         "http" => http_connect(Box::new(tcp), &url, target).await,
         "https" => {
-            let config = TLS_CONFIG
-                .get_or_try_init(|| async {
-                    tokio::task::spawn_blocking(|| {
-                        let certs = rustls_native_certs::load_native_certs().certs;
-                        let mut roots = RootCertStore::empty();
-                        roots.add_parsable_certificates(certs);
-                        if roots.is_empty() {
-                            return Err("PROXY_CONNECT_FAILED".to_string());
-                        }
-                        Ok(Arc::new(
-                            ClientConfig::builder()
-                                .with_root_certificates(roots)
-                                .with_no_client_auth(),
-                        ))
-                    })
-                    .await
-                    .map_err(|_| "PROXY_CONNECT_FAILED".to_string())?
-                })
-                .await?
-                .clone();
+            let config = load_tls_config().await?;
             let name = ServerName::try_from(host.to_owned()).map_err(|_| "PROXY_INVALID_URL")?;
             let tls = TlsConnector::from(config)
                 .connect(name, tcp)
@@ -900,4 +1159,82 @@ async fn socks_connect(
         .await
         .map_err(|e| diagnostics::io_failed("upstream_socks_io", &e))?;
     Ok(stream)
+}
+
+#[cfg(test)]
+mod tun_direct_connect_tests {
+    use super::*;
+    use crate::modules::codex_proxy_network::ResolvedTunBypass;
+
+    fn active_bypass(if_index: u32) -> ResolvedTunBypass {
+        ResolvedTunBypass {
+            bypass_active: true,
+            physical_nic_name: Some("WLAN".to_string()),
+            physical_if_index: Some(if_index),
+            effective_mode: "physical_nic".to_string(),
+        }
+    }
+
+    #[test]
+    fn filters_fake_ip_addresses_out_of_resolution_candidates() {
+        let addrs = vec![
+            "198.18.0.12:443".parse().unwrap(),
+            "93.184.216.34:443".parse().unwrap(),
+            "198.19.1.5:443".parse().unwrap(),
+        ];
+        let (valid, saw_fake) = filter_non_fake_ip_addrs(&addrs);
+        assert!(saw_fake);
+        assert_eq!(valid, vec!["93.184.216.34:443".parse().unwrap()]);
+    }
+
+    #[test]
+    fn parses_doh_json_answers_and_drops_fake_ips() {
+        let raw = concat!(
+            "HTTP/1.0 200 OK\r\nContent-Type: application/dns-json\r\n\r\n",
+            r#"{"Status":0,"Answer":[{"name":"example.com.","type":5,"data":"alias.example.com."},{"name":"alias.example.com.","type":1,"data":"198.18.0.5"},{"name":"alias.example.com.","type":1,"data":"93.184.216.34"},{"name":"alias.example.com.","type":28,"data":"2606:2800:220:1:248:1893:25c8:1946"}]}"#
+        );
+        let ips = parse_doh_json_answers(raw.as_bytes());
+        assert_eq!(
+            ips,
+            vec![
+                "93.184.216.34".parse::<IpAddr>().unwrap(),
+                "2606:2800:220:1:248:1893:25c8:1946".parse::<IpAddr>().unwrap(),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn connect_direct_rejects_fake_ip_literal_when_tun_bypass_active() {
+        let dest = Destination {
+            host: "198.18.0.42".to_string(),
+            port: 443,
+        };
+        let err = match connect_direct_with_bypass(&dest, &active_bypass(12)).await {
+            Ok(_) => panic!("Fake-IP literal must be rejected when TUN bypass is active"),
+            Err(err) => err,
+        };
+        assert_eq!(err, "PROXY_FAKE_IP_BLOCKED");
+    }
+
+    #[tokio::test]
+    async fn connect_direct_preserves_loopback_and_falls_back_when_bind_fails() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accept = tokio::spawn(async move {
+            let _ = listener.accept().await;
+            let _ = listener.accept().await;
+        });
+
+        // Loopback bypasses IP_UNICAST_IF even when TUN bypass is active.
+        let dest = Destination {
+            host: "127.0.0.1".to_string(),
+            port: addr.port(),
+        };
+        assert!(connect_direct_with_bypass(&dest, &active_bypass(99999)).await.is_ok());
+
+        // Invalid interface index 0 fails bind_socket_to_interface and gracefully falls back.
+        assert!(connect_tcp_bound_with_fallback(addr, 0).await.is_ok());
+
+        accept.await.unwrap();
+    }
 }

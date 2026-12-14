@@ -1,7 +1,10 @@
 //! Bounded, local-only subscription conversion. Never log input, outbounds or parser errors.
 //! Format references: https://wiki.metacubex.one/en/config/proxies/ and /proxy-groups/;
 //! Clash parameters stay native; only URI/legacy snapshots use the compatibility converter.
-use super::codex_proxy_node_parser::parse_node_link;
+use super::codex_proxy_node_parser::{
+    decode_percent_tolerant, extract_link_name, parse_node_link,
+};
+use super::codex_proxy_yaml_preprocess::{self as yaml_pre, MAX_PROFILE_BYTES};
 use base64::{engine::general_purpose, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -17,8 +20,8 @@ pub(super) use diagnostics::{group_issues, reachable_nodes, GroupIssue};
 
 const INVALID: &str = "SUBSCRIPTION_INVALID";
 const UNSUPPORTED: &str = "PROXY_UNSUPPORTED_OPTION";
-const MAX_BYTES: usize = 2 * 1024 * 1024;
-const MAX_ITEMS: usize = 4096;
+const MAX_BYTES: usize = MAX_PROFILE_BYTES;
+const MAX_ITEMS: usize = 8192;
 type Result<T> = std::result::Result<T, String>;
 
 // These types contain secrets and must only be stored through encrypted storage.
@@ -40,8 +43,12 @@ pub struct ParsedNode {
 }
 /// A dependency is part of a node's connection, not an alternative exit.
 pub(crate) fn dialer(node: &ParsedNode) -> Option<&str> {
-    node.outbound.as_ref()?.get("proxy")?.get("dialer-proxy")?
-        .as_str().filter(|s| !s.is_empty())
+    node.outbound
+        .as_ref()?
+        .get("proxy")?
+        .get("dialer-proxy")?
+        .as_str()
+        .filter(|s| !s.is_empty())
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ParsedGroup {
@@ -56,10 +63,19 @@ pub struct ParsedGroup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native: Option<Value>,
 }
+
+/// Result of tolerant subscription parsing including non-fatal warnings and skipped counts.
+pub struct ParseWithWarnings {
+    pub catalog: ParsedCatalog,
+    pub warnings: Vec<String>,
+    pub skipped_count: usize,
+}
+
 fn id(kind: &str, value: &str) -> String {
     format!("{:x}", Sha256::digest(format!("{kind}:{value}")))[..24].into()
 }
 fn b64(s: &str) -> Result<Vec<u8>> {
+    let compact: String = s.chars().filter(|c| !c.is_whitespace()).collect();
     [
         general_purpose::STANDARD,
         general_purpose::STANDARD_NO_PAD,
@@ -67,13 +83,18 @@ fn b64(s: &str) -> Result<Vec<u8>> {
         general_purpose::URL_SAFE_NO_PAD,
     ]
     .iter()
-    .find_map(|e| e.decode(s).ok())
+    .find_map(|e| e.decode(&compact).ok())
     .ok_or_else(|| INVALID.into())
 }
+
+/// Relaxed display name validator: preserves `!`, emojis, `|`, `:`, `%`, and
+/// SMP Unicode (e.g. `𝑭𝑰𝑵𝑨𝑳`, `🇭🇰 HK | 50% | !VIP:01`), rejecting only empty
+/// strings, control characters, and raw credential patterns. Safely truncates
+/// overlong UTF-8 names on a char boundary so binding `short_text` (<= 256 B)
+/// always succeeds even after deduplication suffixes like ` (2)`.
 fn name(s: &str) -> Result<String> {
     let s = s.trim();
     if s.is_empty()
-        || s.len() > 256
         || s.chars().any(char::is_control)
         || s.contains("://")
         || s.contains("token=")
@@ -81,8 +102,24 @@ fn name(s: &str) -> Result<String> {
     {
         return Err(INVALID.into());
     }
-    Ok(s.into())
+    if s.len() <= 240 {
+        return Ok(s.into());
+    }
+    let mut end = 0;
+    for (idx, ch) in s.char_indices() {
+        let next = idx + ch.len_utf8();
+        if next > 240 {
+            break;
+        }
+        end = next;
+    }
+    let truncated = s[..end].trim();
+    if truncated.is_empty() {
+        return Err(INVALID.into());
+    }
+    Ok(truncated.into())
 }
+
 fn text<'a>(m: &'a Map<String, Value>, k: &str) -> Result<&'a str> {
     let s = m.get(k).and_then(Value::as_str).ok_or(INVALID)?;
     if s.len() > 8192 || s.chars().any(char::is_control) {
@@ -91,36 +128,19 @@ fn text<'a>(m: &'a Map<String, Value>, k: &str) -> Result<&'a str> {
     Ok(s)
 }
 fn optional<'a>(m: &'a Map<String, Value>, k: &str) -> Result<Option<&'a str>> {
-    if m.contains_key(k) {
-        text(m, k).map(Some)
-    } else {
-        Ok(None)
+    match m.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(_) => text(m, k).map(Some),
     }
 }
 fn flag(m: &Map<String, Value>, k: &str, default: bool) -> Result<bool> {
-    m.get(k)
-        .map(|v| v.as_bool().ok_or_else(|| INVALID.into()))
-        .unwrap_or(Ok(default))
+    match m.get(k) {
+        None | Some(Value::Null) => Ok(default),
+        Some(v) => v.as_bool().ok_or_else(|| INVALID.into()),
+    }
 }
 fn decoded(s: &str) -> Result<String> {
-    let mut bytes = Vec::new();
-    let mut chars = s.as_bytes().iter().copied();
-    while let Some(b) = chars.next() {
-        if b == b'%' {
-            let high = chars
-                .next()
-                .and_then(|b| (b as char).to_digit(16))
-                .ok_or(INVALID)?;
-            let low = chars
-                .next()
-                .and_then(|b| (b as char).to_digit(16))
-                .ok_or(INVALID)?;
-            bytes.push((high * 16 + low) as u8);
-        } else {
-            bytes.push(b);
-        }
-    }
-    let s = String::from_utf8(bytes).map_err(|_| INVALID)?;
+    let s = decode_percent_tolerant(s);
     if s.chars().any(char::is_control) {
         return Err(INVALID.into());
     }
@@ -129,14 +149,17 @@ fn decoded(s: &str) -> Result<String> {
 fn direct(input: &str) -> Result<Value> {
     let normalized = super::codex_account_proxy::normalize_direct_proxy(input)?;
     let u = Url::parse(&normalized).map_err(|_| INVALID)?;
-    let mut out = json!({"type":if u.scheme().starts_with("socks") {"socks"} else {"http"},
-        "server":u.host_str().ok_or(INVALID)?.trim_matches(['[',']']),
-        "server_port":u.port_or_known_default().ok_or(INVALID)?, "connect_timeout":"10s"});
+    let mut out = json!({
+        "type": if u.scheme().starts_with("socks") { "socks" } else { "http" },
+        "server": u.host_str().ok_or(INVALID)?.trim_matches(['[', ']']),
+        "server_port": u.port_or_known_default().ok_or(INVALID)?,
+        "connect_timeout": "10s"
+    });
     if u.scheme().starts_with("socks") {
         out["version"] = json!("5");
     }
     if u.scheme() == "https" {
-        out["tls"] = json!({"enabled":true});
+        out["tls"] = json!({"enabled": true});
     }
     if !u.username().is_empty() {
         out["username"] = json!(decoded(u.username())?);
@@ -147,146 +170,138 @@ fn direct(input: &str) -> Result<Value> {
     Ok(out)
 }
 fn link_outbound(link: &str) -> Result<Value> {
-    if ["http://", "https://", "socks5://", "socks5h://"]
-        .iter()
-        .any(|s| link.starts_with(s))
-    {
-        direct(link)
+    let lower_scheme = link
+        .split_once("://")
+        .map(|(s, _)| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(lower_scheme.as_str(), "http" | "https" | "socks5" | "socks5h") {
+        direct(link).or_else(|_| parse_node_link(link))
     } else {
         parse_node_link(link)
     }
 }
-fn link_name(link: &str, index: usize) -> String {
-    let candidate = if let Some(s) = link.strip_prefix("vmess://") {
-        b64(s)
-            .ok()
-            .and_then(|v| serde_json::from_slice::<Value>(&v).ok())
-            .and_then(|v| v.get("ps").and_then(Value::as_str).map(str::to_owned))
+fn outbound_protocol(outbound: &Value) -> &str {
+    if outbound["type"] == "mihomo" {
+        outbound["proxy"]["type"].as_str().unwrap_or("unsupported")
     } else {
-        link.split_once('#').and_then(|(_, s)| decoded(s).ok())
-    };
-    candidate
+        outbound["type"].as_str().unwrap_or("unsupported")
+    }
+}
+fn link_name(link: &str, index: usize) -> String {
+    extract_link_name(link)
         .and_then(|s| name(&s).ok())
         .unwrap_or_else(|| format!("#{}", index + 1))
 }
-fn links(input: &str) -> Result<ParsedCatalog> {
-    let lines: Vec<_> = input
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .collect();
-    if lines.is_empty() || lines.len() > MAX_ITEMS {
+
+fn strip_line_markup(raw: &str) -> &str {
+    let mut value = raw.trim();
+    if let Some(rest) = value.strip_prefix("- ") {
+        value = rest.trim();
+    }
+    if let Some(rest) = value.strip_suffix(',') {
+        value = rest.trim();
+    }
+    if value.len() >= 2 {
+        let bytes = value.as_bytes();
+        if (bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\'')
+        {
+            value = value[1..value.len() - 1].trim();
+        }
+    }
+    value
+}
+
+fn has_uri_scheme(line: &str) -> bool {
+    line.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
+    })
+}
+
+/// Per-line tolerant URI parser: skips comments, blank lines, info banners, and
+/// malformed/unsupported individual lines cleanly (collecting non-fatal warnings)
+/// instead of failing the entire subscription on a single bad line.
+fn links(input: &str) -> Result<ParseWithWarnings> {
+    let mut nodes = Vec::new();
+    let mut warnings = Vec::new();
+    let mut skipped_count: usize = 0;
+
+    for (line_idx, raw_line) in input.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("//") {
+            continue;
+        }
+        let link = strip_line_markup(trimmed);
+        if link.is_empty() || link.starts_with('#') {
+            continue;
+        }
+        if !has_uri_scheme(link) || link.len() > 8192 {
+            skipped_count += 1;
+            if warnings.len() < 32 {
+                warnings.push(format!("LINE_{}_SKIPPED_NON_URI", line_idx + 1));
+            }
+            continue;
+        }
+        if nodes.len() >= MAX_ITEMS {
+            skipped_count += 1;
+            if warnings.len() < 32 {
+                warnings.push("SUBSCRIPTION_ITEM_LIMIT_TRUNCATED".into());
+            }
+            break;
+        }
+        match link_outbound(link) {
+            Ok(outbound) => {
+                let node_name = link_name(link, nodes.len());
+                let protocol = outbound_protocol(&outbound).to_owned();
+                let stable_name = if node_name != format!("#{}", nodes.len() + 1) {
+                    node_name.clone()
+                } else {
+                    link.to_owned()
+                };
+                nodes.push(ParsedNode {
+                    id: id("node", &stable_name),
+                    name: node_name,
+                    protocol,
+                    error: None,
+                    outbound: Some(outbound),
+                });
+            }
+            Err(_) => {
+                skipped_count += 1;
+                if warnings.len() < 32 {
+                    warnings.push(format!("LINE_{}_SKIPPED_INVALID_LINK", line_idx + 1));
+                }
+            }
+        }
+    }
+
+    if nodes.is_empty() {
         return Err(INVALID.into());
     }
-    let mut nodes = Vec::new();
-    for (index, link) in lines.iter().enumerate() {
-        if !link.contains("://") || link.len() > 8192 {
-            return Err(INVALID.into());
-        }
-        let result = link_outbound(link);
-        let node_name = link_name(link, index);
-        let protocol = result
-            .as_ref()
-            .ok()
-            .and_then(|o| o["type"].as_str())
-            .unwrap_or("unsupported")
-            .to_owned();
-        let stable_name = if node_name != format!("#{}", index + 1) {
-            node_name.clone()
-        } else {
-            (*link).into()
-        };
-        nodes.push(ParsedNode {
-            id: id("node", &stable_name),
-            name: node_name,
-            protocol,
-            error: result.as_ref().err().map(|e| safe_node_error(e)),
-            outbound: result.ok(),
-        });
-    }
+
     let mut catalog = ParsedCatalog {
         native: None,
         nodes,
         groups: vec![],
     };
     validate(&mut catalog)?;
-    Ok(catalog)
-}
-
-// serde_yaml discards unknown `!!domain` tags before Value visitation. Reject
-// explicit tags lexically too, while preserving quoted credentials containing !.
-fn reject_yaml_tags(input: &str) -> Result<()> {
-    let mut quote = None;
-    let mut comment = false;
-    let mut escaped = false;
-    let mut previous = ' ';
-    let mut chars = input.chars().peekable();
-    while let Some(c) = chars.next() {
-        if comment {
-            if c == '\n' {
-                comment = false;
-            }
-            previous = c;
-            continue;
-        }
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if q == '"' && c == '\\' {
-                escaped = true;
-            } else if c == q {
-                if q == '\'' && chars.peek() == Some(&'\'') {
-                    chars.next();
-                } else {
-                    quote = None;
-                }
-            }
-        } else {
-            let boundary = previous.is_whitespace() || "[{,:".contains(previous);
-            if c == '!' && boundary {
-                return Err(INVALID.into());
-            }
-            if c == '#' && (previous.is_whitespace() || previous == '\0') {
-                comment = true;
-            }
-            if matches!(c, '\'' | '"') && boundary {
-                quote = Some(c);
-            }
-        }
-        previous = c;
-    }
-    Ok(())
-}
-
-fn bounded_yaml(value: &serde_yaml::Value, depth: usize, budget: &mut usize) -> Result<()> {
-    if depth > 32 || *budget == 0 {
-        return Err(INVALID.into());
-    }
-    *budget -= 1;
-    match value {
-        serde_yaml::Value::Tagged(_) => return Err(INVALID.into()),
-        serde_yaml::Value::Sequence(items) => {
-            for item in items {
-                bounded_yaml(item, depth + 1, budget)?;
-            }
-        }
-        serde_yaml::Value::Mapping(items) => {
-            for (key, value) in items {
-                if !key.is_string() {
-                    return Err(INVALID.into());
-                }
-                bounded_yaml(key, depth + 1, budget)?;
-                bounded_yaml(value, depth + 1, budget)?;
-            }
-        }
-        serde_yaml::Value::String(s) if s.len() > 16384 => return Err(INVALID.into()),
-        _ => {}
-    }
-    Ok(())
+    Ok(ParseWithWarnings {
+        catalog,
+        warnings,
+        skipped_count,
+    })
 }
 
 /// Imports nodes/groups and materialized providers. Global DNS/rules/scripts never execute.
 pub fn parse(input: &str) -> Result<ParsedCatalog> {
+    parse_with_warnings(input).map(|r| r.catalog)
+}
+
+/// Tolerant subscription parser that also returns non-fatal warnings and skipped counts.
+pub fn parse_with_warnings(input: &str) -> Result<ParseWithWarnings> {
     if input.len() > MAX_BYTES {
         return Err("SUBSCRIPTION_TOO_LARGE".into());
     }
@@ -294,54 +309,108 @@ pub fn parse(input: &str) -> Result<ParsedCatalog> {
     if input.is_empty() {
         return Err(INVALID.into());
     }
-    let first = input
+
+    // 1. If the content clearly looks like a YAML/JSON Clash profile, parse via tolerant YAML preprocessor.
+    if yaml_pre::looks_like_yaml_profile(input) {
+        return parse_yaml_subscription(input);
+    }
+
+    // 2. If any non-comment line starts with a URI scheme (or has YAML-list-wrapped URI lines),
+    //    parse tolerantly line-by-line (skipping banners/bad lines cleanly).
+    let has_any_uri = input
         .lines()
-        .find(|l| !l.trim().is_empty() && !l.trim().starts_with('#'))
-        .unwrap_or("")
-        .trim();
-    if first
-        .split_once("://")
-        .is_some_and(|(s, _)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()))
-    {
+        .map(strip_line_markup)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .any(has_uri_scheme);
+    if has_any_uri {
         return links(input);
     }
+
+    // 3. Base64-encoded subscription (standard or URL-safe, optionally line-wrapped).
     if input
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b"+/=_-\r\n \t".contains(&b))
     {
         let compact: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-        let decoded = String::from_utf8(b64(&compact)?).map_err(|_| INVALID)?;
-        return links(&decoded);
+        if let Ok(decoded_bytes) = b64(&compact) {
+            if let Ok(decoded_text) = String::from_utf8(decoded_bytes) {
+                let decoded_trimmed = decoded_text.trim_start_matches('\u{feff}').trim();
+                if yaml_pre::looks_like_yaml_profile(decoded_trimmed) {
+                    return parse_yaml_subscription(decoded_trimmed);
+                }
+                return links(decoded_trimmed);
+            }
+        }
     }
+
+    // 4. Fallback: attempt YAML parse (e.g. minimal YAML without standard top-level markers).
+    parse_yaml_subscription(input)
+}
+
+fn parse_yaml_subscription(input: &str) -> Result<ParseWithWarnings> {
     let value = yaml_document(input)?;
-    let root = value.as_object().ok_or(INVALID)?;
+    let raw_root = value.as_object().ok_or(INVALID)?;
+    // Case-insensitive top-level key lookup
+    let mut root = Map::with_capacity(raw_root.len());
+    for (k, v) in raw_root {
+        root.insert(k.to_ascii_lowercase(), v.clone());
+    }
+
     let empty = Vec::new();
     let proxies = match root.get("proxies") {
-        None => &empty,
+        None | Some(Value::Null) => &empty,
         Some(v) => v.as_array().ok_or(INVALID)?,
     };
     let groups = match root.get("proxy-groups") {
-        None => &empty,
+        None | Some(Value::Null) => &empty,
         Some(v) => v.as_array().ok_or(INVALID)?,
     };
     if proxies.len() + groups.len() > MAX_ITEMS || proxies.is_empty() {
         return Err(INVALID.into());
     }
+
     let mut nodes = Vec::new();
-    for proxy in proxies {
-        let m = proxy.as_object().ok_or(INVALID)?;
-        let node_name = name(text(m, "name")?)?;
-        let protocol = text(m, "type")?;
+    let mut warnings = Vec::new();
+    let mut skipped_count: usize = 0;
+
+    for (idx, proxy) in proxies.iter().enumerate() {
+        let Some(m) = proxy.as_object() else {
+            skipped_count += 1;
+            if warnings.len() < 32 {
+                warnings.push(format!("PROXY_{}_SKIPPED_NOT_OBJECT", idx + 1));
+            }
+            continue;
+        };
+        let raw_name = m
+            .get("name")
+            .and_then(|v| match v {
+                Value::String(s) => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let Ok(node_name) = name(&raw_name) else {
+            skipped_count += 1;
+            if warnings.len() < 32 {
+                warnings.push(format!("PROXY_{}_SKIPPED_INVALID_NAME", idx + 1));
+            }
+            continue;
+        };
+        let Some(raw_protocol) = m.get("type").and_then(Value::as_str) else {
+            skipped_count += 1;
+            if warnings.len() < 32 {
+                warnings.push(format!("PROXY_{}_SKIPPED_MISSING_TYPE", idx + 1));
+            }
+            continue;
+        };
+        let protocol = raw_protocol.trim().to_ascii_lowercase();
         let result = clash_node(m);
-        let error = result
-            .as_ref()
-            .err()
-            .map(|e| safe_node_error(e));
+        let error = result.as_ref().err().map(|e| safe_node_error(e));
         nodes.push(ParsedNode {
             id: id("node", &node_name),
             name: node_name,
-            protocol: if super::codex_proxy_catalog_binding::native_protocol(protocol) {
-                protocol.into()
+            protocol: if super::codex_proxy_catalog_binding::native_protocol(&protocol) {
+                protocol
             } else {
                 "unsupported".into()
             },
@@ -349,29 +418,55 @@ pub fn parse(input: &str) -> Result<ParsedCatalog> {
             outbound: result.ok(),
         });
     }
+
+    if nodes.is_empty() {
+        return Err(INVALID.into());
+    }
+
+    // Deduplicate node names BEFORE group resolution only when needed, while preserving
+    // original first-occurrence names so groups referencing them stay intact.
+    deduplicate_node_names(&mut nodes);
+
     let node_names: Vec<_> = nodes.iter().map(|n| n.name.clone()).collect();
     let has_providers = root
         .get("proxy-providers")
         .is_some_and(|p| p.as_object().is_none_or(|m| !m.is_empty()));
-    let parsed_groups = groups
-        .iter()
-        .map(|g| clash_group(g, &node_names, has_providers))
-        .collect::<Result<_>>()?;
+    let mut parsed_groups = Vec::new();
+    for (idx, g) in groups.iter().enumerate() {
+        match clash_group(g, &node_names, has_providers) {
+            Ok(group) => parsed_groups.push(group),
+            Err(_) => {
+                skipped_count += 1;
+                if warnings.len() < 32 {
+                    warnings.push(format!("GROUP_{}_SKIPPED_INVALID", idx + 1));
+                }
+            }
+        }
+    }
     let mut catalog = ParsedCatalog {
         native: None,
         nodes,
         groups: parsed_groups,
     };
     validate(&mut catalog)?;
-    Ok(catalog)
+    Ok(ParseWithWarnings {
+        catalog,
+        warnings,
+        skipped_count,
+    })
 }
 
 pub(crate) fn yaml_document(input: &str) -> Result<Value> {
-    if input.len() > MAX_BYTES { return Err("SUBSCRIPTION_TOO_LARGE".into()); }
-    reject_yaml_tags(input)?;
-    let yaml: serde_yaml::Value = serde_yaml::from_str(input).map_err(|_| INVALID)?;
-    bounded_yaml(&yaml, 0, &mut 100_000)?;
-    serde_json::to_value(yaml).map_err(|_| INVALID.into())
+    if input.len() > MAX_BYTES {
+        return Err("SUBSCRIPTION_TOO_LARGE".into());
+    }
+    yaml_pre::parse_yaml_to_json(input).map_err(|e| {
+        if e == "CATALOG_LIMIT" {
+            "SUBSCRIPTION_TOO_LARGE".into()
+        } else {
+            INVALID.into()
+        }
+    })
 }
 
 // Never pass through arbitrary lower-level errors or subscription values to IPC.
@@ -389,7 +484,26 @@ fn safe_node_error(error: &str) -> String {
 }
 
 fn clash_node(m: &Map<String, Value>) -> Result<Value> {
-    let mut proxy = Value::Object(m.clone());
+    let mut cleaned = m.clone();
+    // Normalize protocol type to lowercase.
+    if let Some(kind) = cleaned.get("type").and_then(Value::as_str) {
+        let lower = kind.trim().to_ascii_lowercase();
+        cleaned.insert("type".into(), Value::String(lower));
+    }
+    // Coerce numeric string `port` to integer if valid u16.
+    if let Some(port_str) = cleaned.get("port").and_then(Value::as_str) {
+        if let Ok(port_num) = port_str.trim().parse::<u16>() {
+            cleaned.insert("port".into(), json!(port_num));
+        }
+    }
+    // Strip null optional fields frequently emitted by airport panels (e.g. `flow: null`, `up: null`, `down: null`).
+    for nullable_key in ["flow", "up", "down", "sni", "servername", "client-fingerprint"] {
+        if cleaned.get(nullable_key).is_some_and(Value::is_null) {
+            cleaned.remove(nullable_key);
+        }
+    }
+
+    let mut proxy = Value::Object(cleaned);
     let kind = proxy["type"].as_str().unwrap_or("");
     let alias = match kind {
         "vmess" | "vless" => Some(("sni", "servername")),
@@ -406,23 +520,27 @@ fn clash_node(m: &Map<String, Value>) -> Result<Value> {
     // Preserve subscription aliases; an explicit native field takes precedence.
     // Fill missing native fields for compatibility without rejecting template metadata.
     if let Some(mport) = proxy.get("mport").cloned() {
-        if proxy.get("ports").is_none() {
+        if proxy.get("ports").is_none() && !mport.is_null() {
             proxy["ports"] = mport;
         }
     }
     super::codex_proxy_catalog_binding::validate_native_proxy(&proxy)?;
-    Ok(json!({"type":"mihomo", "proxy":proxy}))
+    Ok(json!({"type": "mihomo", "proxy": proxy}))
 }
 
 /// Recheck retained definitions against current capabilities. Node-declared TLS
 /// exceptions are accepted automatically; missing definitions still need a refresh.
 pub(super) fn revalidate_retained_nodes(catalog: &mut ParsedCatalog) {
-    if catalog.native.is_some() { return; }
+    if catalog.native.is_some() {
+        return;
+    }
     for node in &mut catalog.nodes {
         let Some(outbound) = node.outbound.as_ref() else {
             continue;
         };
-        let result = if native::valid_reference(outbound) { Ok(outbound.clone()) } else if outbound["type"] == "mihomo" {
+        let result = if native::valid_reference(outbound) {
+            Ok(outbound.clone())
+        } else if outbound["type"] == "mihomo" {
             outbound["proxy"]
                 .as_object()
                 .ok_or_else(|| INVALID.to_owned())
@@ -519,7 +637,7 @@ fn clash_group(value: &Value, node_names: &[String], has_providers: bool) -> Res
             }
             group.url = Some(url.into());
         }
-        if let Some(interval) = m.get("interval") {
+        if let Some(interval) = m.get("interval").filter(|v| !v.is_null()) {
             group.interval = Some(
                 interval
                     .as_u64()
@@ -527,7 +645,7 @@ fn clash_group(value: &Value, node_names: &[String], has_providers: bool) -> Res
                     .ok_or(UNSUPPORTED)?,
             );
         }
-        if let Some(tolerance) = m.get("tolerance") {
+        if let Some(tolerance) = m.get("tolerance").filter(|v| !v.is_null()) {
             group.tolerance =
                 Some(u16::try_from(tolerance.as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?);
         }
@@ -537,6 +655,10 @@ fn clash_group(value: &Value, node_names: &[String], has_providers: bool) -> Res
             "include-all-proxies",
             "include-all-providers",
             "interrupt-exist-connections",
+            "enable",
+            "filter",
+            "exclude-filter",
+            "exclude-type",
         ] {
             native.as_object_mut().ok_or(INVALID)?.remove(key);
         }
@@ -552,8 +674,73 @@ fn clash_group(value: &Value, node_names: &[String], has_providers: bool) -> Res
     Ok(group)
 }
 
+fn deduplicate_node_names(nodes: &mut [ParsedNode]) {
+    let mut seen = HashSet::with_capacity(nodes.len());
+    for node in nodes.iter_mut() {
+        if seen.insert(node.name.clone()) {
+            continue;
+        }
+        let base = node.name.clone();
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base} ({suffix})");
+            if seen.insert(candidate.clone()) {
+                node.name = candidate;
+                node.id = id("node", &node.name);
+                break;
+            }
+            suffix += 1;
+        }
+    }
+}
+
+fn deduplicate_catalog_names(catalog: &mut ParsedCatalog) {
+    let mut seen = HashSet::with_capacity(catalog.nodes.len() + catalog.groups.len());
+    for node in &mut catalog.nodes {
+        if seen.insert(node.name.clone()) {
+            continue;
+        }
+        let base = node.name.clone();
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base} ({suffix})");
+            if seen.insert(candidate.clone()) {
+                node.name = candidate;
+                node.id = id("node", &node.name);
+                break;
+            }
+            suffix += 1;
+        }
+    }
+    for group in &mut catalog.groups {
+        if seen.insert(group.name.clone()) {
+            continue;
+        }
+        let base = group.name.clone();
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base} ({suffix})");
+            if seen.insert(candidate.clone()) {
+                group.name = candidate;
+                group.id = id("group", &group.name);
+                if let Some(obj) = group.native.as_mut().and_then(Value::as_object_mut) {
+                    obj.insert("name".into(), json!(group.name));
+                }
+                break;
+            }
+            suffix += 1;
+        }
+    }
+}
+
 pub(super) fn validate(catalog: &mut ParsedCatalog) -> Result<()> {
-    if let Some(profile) = &catalog.native { return profile.validate(); }
+    if let Some(profile) = &catalog.native {
+        return profile.validate();
+    }
+    // Auto-deduplicate duplicate node/group names (`Name (2)`, `Name (3)`) cleanly
+    // instead of failing the entire import with `SUBSCRIPTION_DUPLICATE_NAME`.
+    deduplicate_catalog_names(catalog);
+
     // Availability is derived from the current capabilities.
     // Recompute it for persisted catalogs; keep actual parse/option failures.
     for group in &mut catalog.groups {
@@ -573,17 +760,6 @@ pub(super) fn validate(catalog: &mut ParsedCatalog) -> Result<()> {
         // A subscription entry cannot shadow an engine built-in.
         if super::codex_proxy_catalog_binding::is_builtin_name(&node.name) {
             node.error = Some(UNSUPPORTED.into());
-        }
-    }
-    let mut names = HashSet::new();
-    for name in catalog
-        .nodes
-        .iter()
-        .map(|n| &n.name)
-        .chain(catalog.groups.iter().map(|g| &g.name))
-    {
-        if !names.insert(name.clone()) {
-            return Err("SUBSCRIPTION_DUPLICATE_NAME".into());
         }
     }
     diagnostics::validate_dialers(catalog);
@@ -659,4 +835,53 @@ pub(super) fn validate(catalog: &mut ParsedCatalog) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_line_tolerant_parsing_skips_banners_and_bad_lines_and_deduplicates_names() {
+        let body = "\
+# Subscription comment\n\
+STATUS: Active 100GB\n\
+vless://00000000-0000-4000-8000-000000000001@example.invalid:443?security=tls&sni=a.invalid#🇭🇰 HK | 50% | !VIP:01\n\
+vmess://not-valid-base64!!!\n\
+anytls://secret@example.invalid:443?sni=b.invalid#🇭🇰 HK | 50% | !VIP:01\n\
+";
+        let res = parse_with_warnings(body).unwrap();
+        assert_eq!(res.catalog.nodes.len(), 2);
+        assert_eq!(res.skipped_count, 2);
+        assert_eq!(res.warnings.len(), 2);
+        assert_eq!(res.catalog.nodes[0].name, "🇭🇰 HK | 50% | !VIP:01");
+        assert_eq!(res.catalog.nodes[1].name, "🇭🇰 HK | 50% | !VIP:01 (2)");
+        assert_eq!(res.catalog.nodes[1].protocol, "anytls");
+    }
+
+    #[test]
+    fn yaml_subscription_supports_anchors_merges_bang_names_and_null_fields() {
+        let yaml = r#"
+# Header comment
+BASE_VLESS: &BASE_VLESS { type: vless, server: example.invalid, port: 443, uuid: 00000000-0000-4000-8000-000000000001, flow: null }
+proxies:
+  - { name: "🇭🇰 !Fast | Node:01 50%", <<: *BASE_VLESS }
+  - { name: "🇭🇰 !Fast | Node:01 50%", type: hysteria2, server: example.invalid, port: "443", password: secret, mport: "20000-30000", up: null, down: null }
+proxy-groups:
+  - name: "𝑭𝑰𝑵𝑨𝑳"
+    type: select
+    enable: true
+    proxies:
+      - "🇭🇰 !Fast | Node:01 50%"
+      - "🇭🇰 !Fast | Node:01 50% (2)"
+"#;
+        let catalog = parse(yaml).unwrap();
+        assert_eq!(catalog.nodes.len(), 2);
+        assert_eq!(catalog.nodes[0].name, "🇭🇰 !Fast | Node:01 50%");
+        assert_eq!(catalog.nodes[1].name, "🇭🇰 !Fast | Node:01 50% (2)");
+        assert!(catalog.nodes[0].error.is_none());
+        assert!(catalog.nodes[1].error.is_none());
+        assert_eq!(catalog.groups.len(), 1);
+        assert_eq!(catalog.groups[0].name, "𝑭𝑰𝑵𝑨𝑳");
+    }
 }

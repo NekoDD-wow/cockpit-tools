@@ -16,8 +16,78 @@ pub async fn codex_proxy_catalog_import(
     kind: String,
     options: Option<crate::modules::codex_proxy_manual_import::ImportOptions>,
 ) -> Result<CatalogView, String> {
-    crate::modules::codex_proxy_engine_preflight::require().await?;
+    if kind == "subscription" {
+        // Subscription downloads may yield native profiles; keep existing preflight behavior for remote subscriptions.
+        // Plain-link manual imports do not require Mihomo until a native profile is detected inside catalog::import.
+        crate::modules::codex_proxy_engine_preflight::require().await?;
+    }
     catalog::import(request_id, name, input, kind, options.unwrap_or_default()).await
+}
+
+#[tauri::command]
+pub async fn codex_proxy_catalog_preview_file(
+    path: String,
+) -> Result<catalog::FileImportPreview, String> {
+    catalog::preview_local_file(path).await
+}
+
+#[tauri::command]
+pub async fn codex_proxy_catalog_import_file(
+    request: catalog::ImportFileRequest,
+) -> Result<catalog::ImportFileResult, String> {
+    let updated_id = request
+        .update_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let result = catalog::import_local_file(request).await?;
+    if let Some(source_id) = updated_id {
+        crate::modules::codex_unified_proxy::resync_source(&source_id, false).await;
+        crate::modules::codex_client_proxy::resync_source(&source_id, false).await?;
+        crate::modules::antigravity_proxy::resync_source(&source_id, false).await?;
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn codex_proxy_catalog_batch_latency(
+    app: tauri::AppHandle,
+    request: crate::modules::codex_proxy_latency_pool::BatchLatencyRequest,
+) -> Result<crate::modules::codex_proxy_latency_pool::BatchLatencySummary, String> {
+    crate::modules::codex_proxy_engine_preflight::require().await?;
+    crate::modules::codex_proxy_latency_pool::run_batch_latency(app, request).await
+}
+
+#[tauri::command]
+pub fn codex_proxy_catalog_batch_latency_cancel(batch_id: String) -> bool {
+    crate::modules::codex_proxy_latency_pool::cancel_batch(&batch_id)
+}
+
+#[tauri::command]
+pub async fn codex_proxy_tun_diagnostics(
+    force_refresh: Option<bool>,
+) -> Result<crate::modules::codex_proxy_windows_net::TunDiagnostics, String> {
+    let force = force_refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mode = crate::modules::codex_proxy_network::global_tun_bypass_mode();
+        crate::modules::codex_proxy_windows_net::detect_tun_diagnostics(&mode, force)
+    })
+    .await
+    .map_err(|_| "PROXY_NETWORK_INVALID".to_string())
+}
+
+#[tauri::command]
+pub async fn codex_proxy_tun_bypass_set(
+    mode: String,
+) -> Result<crate::modules::codex_proxy_windows_net::TunDiagnostics, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = crate::modules::codex_proxy_network::set_global_tun_bypass_mode(&mode)?;
+        crate::modules::codex_proxy_latency_pool::invalidate_all();
+        Ok(crate::modules::codex_proxy_windows_net::detect_tun_diagnostics(&saved, true))
+    })
+    .await
+    .map_err(|_| "PROXY_NETWORK_INVALID".to_string())?
 }
 
 #[tauri::command]
@@ -54,7 +124,6 @@ pub async fn codex_proxy_catalog_refresh(
     source_id: String,
     resource_directory: Option<String>,
 ) -> Result<CatalogView, String> {
-    crate::modules::codex_proxy_engine_preflight::require().await?;
     let view = catalog::refresh_with_directory(request_id, source_id.clone(), resource_directory).await?;
     crate::modules::codex_unified_proxy::resync_source(&source_id, false).await;
     crate::modules::codex_client_proxy::resync_source(&source_id, false).await?;

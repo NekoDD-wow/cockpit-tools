@@ -1,13 +1,18 @@
-//! Structured subscriptions execute in the same Mihomo decoder as Clash Verge.
+//! Structured subscriptions execute in the same Mihomo decoder as Clash Verge / FlClash.
 //! No host-side protocol, regexp, provider or override-expression translation.
 use super::{ParsedCatalog, ParsedGroup, ParsedNode};
-use crate::modules::codex_proxy_engine as engine;
+use crate::modules::{
+    codex_proxy_engine as engine,
+    codex_proxy_network::NetworkOptions,
+    codex_proxy_yaml_preprocess::{self as yaml_pre, MAX_PROFILE_BYTES},
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[path = "codex_proxy_native_assets.rs"]
@@ -17,7 +22,11 @@ mod verge;
 
 pub(crate) const KIND: &str = "mihomo-profile";
 const ERROR: &str = "PROXY_ENGINE_CONFIG_INVALID";
-const MAX_CONFIG: usize = 4 * 1024 * 1024;
+const MAX_CONFIG: usize = MAX_PROFILE_BYTES;
+const INVENTORY_TIMEOUT: Duration = Duration::from_secs(45);
+/// Once at least one proxy-provider succeeds, wait at most this long for any
+/// remaining slow/hung providers before finalizing with the healthy ones.
+const PARTIAL_PROVIDER_GRACE: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NativeProfile {
@@ -61,47 +70,86 @@ impl NativeProfile {
     }
 }
 
+/// Deterministic provider cache filename keyed by `sha256(section + ":" + name + ":" + url)`.
+/// Eliminates duplicate `path` collisions (e.g. two providers sharing `./providers/shared.yaml`)
+/// and remains stable when providers are reordered.
+pub(crate) fn provider_cache_path(section: &str, provider_name: &str, url: &str) -> String {
+    let prefix = if section == "proxy-providers" {
+        "pp"
+    } else {
+        "rp"
+    };
+    let digest = format!(
+        "{:x}",
+        Sha256::digest(format!("{section}:{provider_name}:{url}").as_bytes())
+    );
+    format!("cockpit-{prefix}-{}.cache", &digest[..16])
+}
+
+/// Detect and parse raw bytes (auto-decompressing unlabeled gzip/zlib & stripping BOM)
+/// into a native Clash/Mihomo profile document if `proxies` or `proxy-providers` exists.
+#[allow(dead_code)]
+pub fn document_bytes(bytes: &[u8]) -> Result<Option<Value>, String> {
+    let decompressed = yaml_pre::decompress_if_needed(bytes)?;
+    let Ok(text) = String::from_utf8(decompressed) else {
+        return Ok(None);
+    };
+    document(&text)
+}
+
+/// Parse text (supporting UTF-8 BOM, Base64-encoded YAML, gzip-inside-Base64,
+/// REALITY unquoted `short-id`, transitive `<<` merges, non-string YAML map keys,
+/// and FlClash relaxed YAML fallback) into a native profile document if it declares
+/// `proxies` or `proxy-providers`.
 pub fn document(input: &str) -> Result<Option<Value>, String> {
     if input.len() > MAX_CONFIG {
         return Err("CATALOG_LIMIT".into());
     }
-    let decoded;
-    let input = if input
+    let trimmed = input.trim_start_matches('\u{feff}');
+    if trimmed.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let decoded_str;
+    let candidate = if trimmed
         .trim()
         .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b"+/=_-\r\n ".contains(&b))
+        .all(|b| b.is_ascii_alphanumeric() || b"+/=_-\r\n \t".contains(&b))
     {
-        let compact: String = input.chars().filter(|c| !c.is_whitespace()).collect();
-        decoded = super::b64(&compact)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok());
-        decoded.as_deref().unwrap_or(input)
+        let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
+        decoded_str = super::b64(&compact).ok().and_then(|bytes| {
+            let unpacked = yaml_pre::decompress_if_needed(&bytes).unwrap_or(bytes);
+            String::from_utf8(unpacked).ok()
+        });
+        decoded_str.as_deref().unwrap_or(trimmed)
     } else {
-        input
+        trimmed
     };
-    let mut yaml: serde_yaml::Value =
-        match serde_yaml::from_str(input.trim_start_matches('\u{feff}')) {
-            Ok(v) => v,
-            Err(_) => return Ok(None),
-        };
-    yaml.apply_merge().map_err(|_| ERROR)?;
-    let serde_yaml::Value::Mapping(mapping) = yaml else {
+
+    let parsed = match yaml_pre::parse_yaml_to_json(candidate) {
+        Ok(value) => value,
+        Err(err) if err == "CATALOG_LIMIT" => return Err(err),
+        Err(_) => return Ok(None),
+    };
+    let Value::Object(mapping) = parsed else {
         return Ok(None);
     };
-    let mut object = serde_json::Map::new();
+
+    let mut object = Map::with_capacity(mapping.len());
     for (key, value) in mapping {
-        if let Some(key) = key.as_str() {
-            object.insert(
-                key.to_ascii_lowercase(),
-                serde_json::to_value(value).map_err(|_| ERROR)?,
-            );
+        let lower = key.to_ascii_lowercase();
+        if key == lower || !object.contains_key(&lower) {
+            object.insert(lower, value);
         }
     }
+    let has_proxies = object
+        .get("proxies")
+        .is_some_and(|v| !v.is_null());
+    let has_providers = object
+        .get("proxy-providers")
+        .is_some_and(|v| !v.is_null());
     let value = Value::Object(object);
-    Ok(value
-        .as_object()
-        .is_some_and(|m| m.contains_key("proxies") || m.contains_key("proxy-providers"))
-        .then_some(value))
+    Ok((has_proxies || has_providers).then_some(value))
 }
 
 pub fn envelope(
@@ -180,7 +228,9 @@ pub fn from_outbound(
     Ok(Some((profile, target, selections)))
 }
 
-/// Preserve native routing semantics; host owns ingress and process control only.
+/// Preserve native routing semantics; host owns ingress, process control, and
+/// FlClash/TUN coexistence overrides (`NetworkOptions::default()`).
+#[allow(dead_code)]
 pub fn configuration(
     profile: &NativeProfile,
     target: &Value,
@@ -188,7 +238,29 @@ pub fn configuration(
     username: &str,
     password: &str,
 ) -> Result<Value, String> {
+    configuration_with_network(
+        profile,
+        target,
+        port,
+        username,
+        password,
+        &NetworkOptions::default(),
+    )
+}
+
+/// Build runtime or inventory Mihomo configuration for a native profile with
+/// explicit `NetworkOptions` applied (physical-NIC bypass, IP-literal DoH DNS,
+/// `tun.enable=false`, `dns.enhanced-mode: normal`).
+pub fn configuration_with_network(
+    profile: &NativeProfile,
+    target: &Value,
+    port: u16,
+    username: &str,
+    password: &str,
+    network: &NetworkOptions,
+) -> Result<Value, String> {
     profile.validate()?;
+    network.validate()?;
     let mut config = scoped_config(&profile.config, target);
     let map = config.as_object_mut().ok_or(ERROR)?;
     for key in [
@@ -212,47 +284,55 @@ pub fn configuration(
         "authentication",
         "skip-auth-prefixes",
         "iptables",
+        "global-client-fingerprint",
     ] {
         map.remove(key);
     }
-    config["mixed-port"] = json!(port);
-    config["bind-address"] = json!("127.0.0.1");
-    config["allow-lan"] = json!(false);
-    config["authentication"] = json!([format!("{username}:{password}")]);
-    config["skip-auth-prefixes"] = json!([]);
-    config["tun"] = json!({"enable":false});
-    config["profile"] = json!({"store-selected":false,"store-fake-ip":false});
-    config["log-level"] = json!("warning");
-    if config.get("proxy-groups").is_none() {
-        config["proxy-groups"] = json!([]);
+    map.insert("mixed-port".into(), json!(port));
+    map.insert("bind-address".into(), json!("127.0.0.1"));
+    map.insert("allow-lan".into(), json!(false));
+    map.insert("authentication".into(), json!([format!("{username}:{password}")]));
+    map.insert("skip-auth-prefixes".into(), json!([]));
+    map.insert("tun".into(), json!({"enable": false}));
+    map.insert(
+        "profile".into(),
+        json!({"store-selected": false, "store-fake-ip": false}),
+    );
+    map.insert("log-level".into(), json!("warning"));
+    if !map.contains_key("proxy-groups") {
+        map.insert("proxy-groups".into(), json!([]));
     }
-    if let Some(dns) = config.get_mut("dns").and_then(Value::as_object_mut) {
-        dns.remove("listen");
-    }
-    if let Some(ntp) = config.get_mut("ntp").and_then(Value::as_object_mut) {
+    if let Some(ntp) = map.get_mut("ntp").and_then(Value::as_object_mut) {
         ntp.insert("write-to-system".into(), json!(false));
     }
+
     if target["inventory"] == true {
-        if !inventory_uses_routing(&profile.config) {
-            config["mode"] = json!("rule");
-            config["rules"] = json!(["MATCH,DIRECT"]);
-        }
+        // Inventory mode NEVER retains `rule-providers` or user `rules` so Mihomo
+        // fetches ONLY `proxy-providers` and never stalls on 17+ GitHub rulesets.
+        map.remove("rule-providers");
+        map.remove("sub-rules");
+        strip_dns_rule_set_references(map);
+        map.insert("mode".into(), json!("rule"));
+        map.insert("rules".into(), json!(["MATCH,DIRECT"]));
+        network.apply_to_mihomo_config(map, true);
         return Ok(config);
     }
+
     if target["rules"] != true {
         if target["name"] == "GLOBAL" {
-            config["mode"] = json!("global");
+            map.insert("mode".into(), json!("global"));
+            network.apply_to_mihomo_config(map, false);
             return Ok(config);
         }
         let entry = profile.entry();
-        let mut group = json!({"name":entry,"type":"select","empty-fallback":"REJECT"});
+        let mut group = json!({"name": entry, "type": "select", "empty-fallback": "REJECT"});
         if let Some(context) = target
             .get("context")
             .and_then(Value::as_str)
             .filter(|s| *s != "GLOBAL")
         {
             // Provider-local duplicate names resolve in the source group's order,
-            // exactly as they do when selected inside Clash Verge.
+            // exactly as they do when selected inside Clash Verge / FlClash.
             group = profile.config["proxy-groups"]
                 .as_array()
                 .and_then(|groups| groups.iter().find(|g| g["name"] == context))
@@ -285,27 +365,106 @@ pub fn configuration(
                 .and_then(Value::as_str)
                 .unwrap_or("REJECT")]);
         }
-        let mut groups = config
+        let mut groups = map
             .get("proxy-groups")
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
         groups.push(group);
-        config["proxy-groups"] = json!(groups);
-        config["rules"] = json!([format!("MATCH,{entry}")]);
-        config["mode"] = json!("rule");
+        map.insert("proxy-groups".into(), json!(groups));
+        map.insert("rules".into(), json!([format!("MATCH,{entry}")]));
+        map.insert("mode".into(), json!("rule"));
     }
+
+    network.apply_to_mihomo_config(map, false);
     Ok(config)
 }
 
-/// Forced-node/group connections do not evaluate the subscription's routing
-/// table. Keep rule sets referenced by DNS or other retained native settings;
-/// unrelated routing downloads must not block a working proxy node.
+/// Build a lightweight Mihomo config for pooled high-concurrency batch latency
+/// testing: contains ONLY `proxies`, `proxy-providers` (pointing to restored cache
+/// files), `proxy-groups`, `rules: ["MATCH,DIRECT"]`, `unified-delay: true`,
+/// `external-controller`, `secret`, and `network.apply_to_mihomo_config(&mut map, true)`.
+/// ZERO `rule-providers`, ZERO `rules`, ZERO `tun`, ZERO `sniffer`, ZERO ingress ports.
+pub fn configuration_for_batch_latency(
+    profile: &NativeProfile,
+    controller_addr: &str,
+    secret: &str,
+    network: &NetworkOptions,
+) -> Result<String, String> {
+    profile.validate()?;
+    network.validate()?;
+    if controller_addr.trim().is_empty() || secret.trim().is_empty() {
+        return Err(ERROR.into());
+    }
+
+    let mut map = Map::new();
+    map.insert("mode".into(), json!("rule"));
+    map.insert("bind-address".into(), json!("127.0.0.1"));
+    map.insert("allow-lan".into(), json!(false));
+    map.insert("log-level".into(), json!("warning"));
+    map.insert("unified-delay".into(), json!(true));
+    map.insert("tcp-concurrent".into(), json!(true));
+    map.insert("find-process-mode".into(), json!("off"));
+    map.insert("geo-auto-update".into(), json!(false));
+    map.insert(
+        "profile".into(),
+        json!({"store-selected": false, "store-fake-ip": false}),
+    );
+    map.insert("external-controller".into(), json!(controller_addr));
+    map.insert("secret".into(), json!(secret));
+    map.insert(
+        "external-controller-cors".into(),
+        json!({
+            "allow-origins": ["http://cockpit.invalid"],
+            "allow-private-network": false
+        }),
+    );
+
+    if let Some(ipv6) = profile.config.get("ipv6").and_then(Value::as_bool) {
+        map.insert("ipv6".into(), json!(ipv6));
+    }
+    if let Some(proxies) = profile.config.get("proxies").filter(|v| v.is_array()) {
+        map.insert("proxies".into(), proxies.clone());
+    } else {
+        map.insert("proxies".into(), json!([]));
+    }
+    if let Some(providers) = profile
+        .config
+        .get("proxy-providers")
+        .filter(|v| v.is_object())
+    {
+        map.insert("proxy-providers".into(), providers.clone());
+    }
+    if let Some(groups) = profile.config.get("proxy-groups").filter(|v| v.is_array()) {
+        map.insert("proxy-groups".into(), groups.clone());
+    } else {
+        map.insert("proxy-groups".into(), json!([]));
+    }
+    map.insert("rules".into(), json!(["MATCH,DIRECT"]));
+
+    network.apply_to_mihomo_config(&mut map, true);
+    serde_json::to_string(&Value::Object(map)).map_err(|_| ERROR.to_owned())
+}
+
+/// Remove `rule-set:` entries inside `dns.nameserver-policy` / `dns.proxy-server-nameserver-policy`
+/// when `rule-providers` are intentionally stripped (e.g. inventory mode).
+fn strip_dns_rule_set_references(map: &mut Map<String, Value>) {
+    let Some(dns) = map.get_mut("dns").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for policy_key in ["nameserver-policy", "proxy-server-nameserver-policy"] {
+        if let Some(policy) = dns.get_mut(policy_key).and_then(Value::as_object_mut) {
+            policy.retain(|k, _| !k.to_ascii_lowercase().starts_with("rule-set:"));
+        }
+    }
+}
+
+/// Forced-node/group and inventory connections do not evaluate the subscription's
+/// routing table. Inventory mode ALWAYS strips `rules`, `sub-rules`, and ALL
+/// `rule-providers` so importing profiles with 17+ GitHub rulesets never stalls.
 fn scoped_config(original: &Value, target: &Value) -> Value {
     let mut config = original.clone();
-    if (target["rules"] == true && target["inventory"] != true)
-        || (target["inventory"] == true && inventory_uses_routing(original))
-    {
+    if target["rules"] == true && target["inventory"] != true {
         return config;
     }
     let map = config
@@ -314,6 +473,11 @@ fn scoped_config(original: &Value, target: &Value) -> Value {
     map.remove("rules");
     map.remove("sub-rules");
     let providers = map.remove("rule-providers");
+    if target["inventory"] == true {
+        strip_dns_rule_set_references(map);
+        return config;
+    }
+
     let mut required = std::collections::BTreeSet::new();
     fn reference(text: &str, required: &mut std::collections::BTreeSet<String>) {
         let lower = text.to_ascii_lowercase();
@@ -350,18 +514,6 @@ fn scoped_config(original: &Value, target: &Value) -> Value {
         }
     }
     config
-}
-
-fn inventory_uses_routing(config: &Value) -> bool {
-    // An unspecified download proxy uses the native routing table. Preserve
-    // that bootstrap path while discovering remote proxy providers.
-    config["proxy-providers"]
-        .as_object()
-        .is_some_and(|providers| {
-            providers.values().any(|provider| {
-                provider["type"] == "http" && provider["proxy"].as_str().is_none_or(str::is_empty)
-            })
-        })
 }
 
 fn relocate_files(value: &mut Value, directory: Option<&Path>) -> Result<(), String> {
@@ -413,75 +565,87 @@ fn relocate_files(value: &mut Value, directory: Option<&Path>) -> Result<(), Str
 }
 
 async fn prepare(
-    mut config: Value,
+    config: Value,
     directory: String,
     rules_name: String,
 ) -> Result<NativeProfile, String> {
     let cancel = assets::CancelOnDrop::new();
     let cancelled = cancel.0.clone();
     tokio::task::spawn_blocking(move || {
-        config = verge::normalize(config);
-        let directory = if directory.trim().is_empty() {
-            None
-        } else {
-            Some(
-                PathBuf::from(&directory)
-                    .canonicalize()
-                    .map_err(|_| "PROXY_PROFILE_DIRECTORY")?,
-            )
-        };
-        let files = directory
-            .as_ref()
-            .map(|p| assets::capture(p, &cancelled))
-            .transpose()?
-            .unwrap_or_default();
-        for section in ["proxy-providers", "rule-providers"] {
-            if let Some(providers) = config.get_mut(section).and_then(Value::as_object_mut) {
-                for (index, (_, provider)) in providers.iter_mut().enumerate() {
-                    if provider["type"] == "http" {
-                        // Cache writes belong to the private engine, never to Clash's files.
-                        provider["path"] = json!(format!("cockpit-{section}-{index}.cache"));
-                    }
-                }
-            }
-        }
-        relocate_files(&mut config, directory.as_deref())?;
-        for section in ["proxy-providers", "rule-providers"] {
-            if let Some(entries) = config[section].as_object() {
-                for provider in entries.values() {
-                    if provider["type"] != "file"
-                        || provider["payload"]
-                            .as_array()
-                            .is_some_and(|p| !p.is_empty())
-                    {
-                        continue;
-                    }
-                    if directory.is_none() {
-                        return Err("PROXY_PROFILE_DIRECTORY".into());
-                    }
-                    let path = provider["path"].as_str().ok_or("PROXY_PROFILE_RESOURCE")?;
-                    if !files.contains_key(path) {
-                        return Err("PROXY_PROFILE_RESOURCE".into());
-                    }
-                }
-            }
-        }
-        let profile = NativeProfile {
-            snapshot_id: String::new(),
-            config,
-            files,
-            resource_directory: directory
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default(),
-            rules_name,
-            names: BTreeMap::new(),
-            members: BTreeMap::new(),
-        };
-        profile.validate()?;
-        Ok(profile)
+        prepare_sync(config, directory, rules_name, &cancelled)
     })
     .await
     .map_err(|_| ERROR)?
+}
+
+fn prepare_sync(
+    mut config: Value,
+    directory: String,
+    rules_name: String,
+    cancelled: &std::sync::atomic::AtomicBool,
+) -> Result<NativeProfile, String> {
+    config = verge::normalize(config);
+    let directory = if directory.trim().is_empty() {
+        None
+    } else {
+        Some(
+            PathBuf::from(&directory)
+                .canonicalize()
+                .map_err(|_| "PROXY_PROFILE_DIRECTORY")?,
+        )
+    };
+    let files = directory
+        .as_ref()
+        .map(|p| assets::capture(p, cancelled))
+        .transpose()?
+        .unwrap_or_default();
+    for section in ["proxy-providers", "rule-providers"] {
+        if let Some(providers) = config.get_mut(section).and_then(Value::as_object_mut) {
+            for (provider_name, provider) in providers.iter_mut() {
+                if provider["type"] == "http" {
+                    // Cache writes belong to the private engine, keyed deterministically by
+                    // sha256(section:provider_name:url) so duplicate `path` entries never collide
+                    // and cache keys remain stable across provider reorders.
+                    let url = provider["url"].as_str().unwrap_or("");
+                    provider["path"] = json!(provider_cache_path(section, provider_name, url));
+                }
+            }
+        }
+    }
+    relocate_files(&mut config, directory.as_deref())?;
+    for section in ["proxy-providers", "rule-providers"] {
+        if let Some(entries) = config[section].as_object() {
+            for provider in entries.values() {
+                if provider["type"] != "file"
+                    || provider["payload"]
+                        .as_array()
+                        .is_some_and(|p| !p.is_empty())
+                {
+                    continue;
+                }
+                if directory.is_none() {
+                    return Err("PROXY_PROFILE_DIRECTORY".into());
+                }
+                let path = provider["path"].as_str().ok_or("PROXY_PROFILE_RESOURCE")?;
+                if !files.contains_key(path) {
+                    return Err("PROXY_PROFILE_RESOURCE".into());
+                }
+            }
+        }
+    }
+    let profile = NativeProfile {
+        snapshot_id: String::new(),
+        config,
+        files,
+        resource_directory: directory
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        rules_name,
+        names: BTreeMap::new(),
+        members: BTreeMap::new(),
+    };
+    profile.validate()?;
+    Ok(profile)
 }
 
 pub async fn restore(
@@ -489,6 +653,36 @@ pub async fn restore(
     directory: std::sync::Arc<engine::RuntimeDirectory>,
 ) -> Result<(), String> {
     assets::restore(profile.files.clone(), directory).await
+}
+
+/// Restore only `proxy-providers` cache/file assets (skipping `rule-providers` `.mrs`/`.yaml`
+/// ruleset files) for fast, lightweight batch latency engine startup.
+#[allow(dead_code)]
+pub async fn restore_proxy_providers_only(
+    profile: &NativeProfile,
+    directory: std::sync::Arc<engine::RuntimeDirectory>,
+) -> Result<(), String> {
+    let referenced: HashSet<String> = profile
+        .config
+        .get("proxy-providers")
+        .and_then(Value::as_object)
+        .map(|providers| {
+            providers
+                .values()
+                .filter_map(|p| p.get("path").and_then(Value::as_str).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let subset: BTreeMap<String, String> = profile
+        .files
+        .iter()
+        .filter(|(path, _)| referenced.contains(path.as_str()) || path.starts_with("cockpit-pp-"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if subset.is_empty() {
+        return Ok(());
+    }
+    assets::restore(subset, directory).await
 }
 
 pub async fn inspect(
@@ -517,11 +711,11 @@ async fn inspect_with_binary_mode(
     refreshing: bool,
 ) -> Result<ParsedCatalog, String> {
     let profile = prepare(config, directory, rules_name).await?;
-    let target = json!({"rules":true,"inventory":true});
+    let target = json!({"rules": true, "inventory": true});
     let readiness_config = scoped_config(&profile.config, &target);
     let outbound = envelope(&profile, target, BTreeMap::new());
     let tunnel = engine::start_native_inspection(binary, outbound).await?;
-    let result = tokio::time::timeout(Duration::from_secs(30), async {
+    let result = tokio::time::timeout(INVENTORY_TIMEOUT, async {
         let mut profile = profile;
         let controller = tunnel.controller();
         wait_providers(&tunnel, &readiness_config, refreshing).await?;
@@ -529,7 +723,7 @@ async fn inspect_with_binary_mode(
         let proxies = engine::native_request(&controller, "proxies", None).await?;
         profile.files = assets::snapshot(tunnel.native_directory_lease()).await?;
         // Keep providers native, including their refresh interval and download
-        // proxy. Captured files are bootstrap caches, as in Clash Verge.
+        // proxy. Captured files are bootstrap caches, as in Clash Verge / FlClash.
         tokio::task::spawn_blocking(move || catalog(profile, proxies, providers))
             .await
             .map_err(|_| ERROR)?
@@ -543,19 +737,29 @@ async fn inspect_with_binary_mode(
 
 /// Listening sockets precede provider initialization in Mihomo. Both import and
 /// account startup wait for native readiness under their caller's deadline.
+/// Tolerates partial `proxy-providers` failure if at least 1 provider succeeds
+/// (or inline `proxies` exist), preventing one dead provider from aborting all nodes.
 pub(crate) async fn wait_providers(
     tunnel: &engine::NodeTunnel,
     config: &Value,
     refreshing: bool,
 ) -> Result<(), String> {
-    if ["proxy-providers", "rule-providers"].iter().all(|key| {
-        config[*key]
-            .as_object()
-            .is_none_or(|entries| entries.is_empty())
-    }) {
+    let has_proxy_providers = config["proxy-providers"]
+        .as_object()
+        .is_some_and(|entries| !entries.is_empty());
+    let has_rule_providers = config["rule-providers"]
+        .as_object()
+        .is_some_and(|entries| !entries.is_empty());
+    if !has_proxy_providers && !has_rule_providers {
         return Ok(());
     }
+
+    let has_inline_proxies = config["proxies"]
+        .as_array()
+        .is_some_and(|items| !items.is_empty());
     let controller = tunnel.controller();
+    let mut first_proxy_success: Option<Instant> = None;
+
     loop {
         let response = match engine::native_request(&controller, "providers/proxies", None).await {
             Ok(value) => value,
@@ -567,34 +771,55 @@ pub(crate) async fn wait_providers(
                 continue;
             }
         };
-        let ready = config
-            .get("proxy-providers")
-            .and_then(Value::as_object)
-            .is_none_or(|providers| {
-                providers.keys().all(|name| {
-                    response["providers"][name]["proxies"]
-                        .as_array()
-                        .is_some_and(|nodes| !nodes.is_empty())
-                })
-            });
-        let mut files_ready = true;
-        let rule_providers = if config["rule-providers"]
-            .as_object()
-            .is_some_and(|v| !v.is_empty())
-        {
-            engine::native_request(&controller, "providers/rules", None).await?
-        } else {
-            Value::Null
-        };
-        for section in ["proxy-providers", "rule-providers"] {
-            if let Some(entries) = config[section].as_object() {
-                for (name, provider) in entries {
-                    let kind = if section == "proxy-providers" {
-                        "proxy"
+
+        let mut proxy_total = 0usize;
+        let mut proxy_ready = 0usize;
+        let mut proxy_failed = 0usize;
+        let mut last_proxy_err: &'static str = "CATALOG_DOWNLOAD";
+
+        if let Some(entries) = config["proxy-providers"].as_object() {
+            proxy_total = entries.len();
+            for (name, provider) in entries {
+                let failed = tunnel.native_provider_failed("proxy", name);
+                let has_nodes = response["providers"][name]["proxies"]
+                    .as_array()
+                    .is_some_and(|nodes| !nodes.is_empty());
+                let updated = response["providers"][name]["updatedAt"]
+                    .as_str()
+                    .is_some_and(|time| !time.starts_with("0001-") && !time.is_empty());
+                let cache_ok = if provider["type"] == "http" {
+                    let path = provider["path"].as_str().ok_or(ERROR)?;
+                    tokio::fs::try_exists(tunnel.native_directory().join(path))
+                        .await
+                        .unwrap_or(false)
+                } else {
+                    true
+                };
+
+                if failed {
+                    proxy_failed += 1;
+                    last_proxy_err = if provider["type"] == "http" {
+                        "CATALOG_DOWNLOAD"
                     } else {
-                        "rule"
+                        "PROXY_PROFILE_RESOURCE"
                     };
-                    let failed = tunnel.native_provider_failed(kind, name);
+                } else if has_nodes && (updated || provider["type"] == "inline") && cache_ok {
+                    proxy_ready += 1;
+                }
+            }
+        }
+
+        if proxy_ready > 0 && first_proxy_success.is_none() {
+            first_proxy_success = Some(Instant::now());
+        }
+
+        let mut rules_settled = true;
+        if has_rule_providers {
+            let rule_providers =
+                engine::native_request(&controller, "providers/rules", None).await?;
+            if let Some(entries) = config["rule-providers"].as_object() {
+                for (name, provider) in entries {
+                    let failed = tunnel.native_provider_failed("rule", name);
                     let payload = provider["payload"]
                         .as_array()
                         .is_some_and(|a| !a.is_empty());
@@ -607,32 +832,52 @@ pub(crate) async fn wait_providers(
                         .into());
                     }
                     if !failed && matches!(provider["type"].as_str(), Some("http" | "file")) {
-                        let metadata = if kind == "proxy" {
-                            &response
-                        } else {
-                            &rule_providers
-                        };
-                        files_ready &= metadata["providers"][name]["updatedAt"]
+                        rules_settled &= rule_providers["providers"][name]["updatedAt"]
                             .as_str()
                             .is_some_and(|time| !time.starts_with("0001-") && !time.is_empty());
                     }
                     if provider["type"] == "http" && !failed {
                         let path = provider["path"].as_str().ok_or(ERROR)?;
-                        files_ready &= tokio::fs::try_exists(tunnel.native_directory().join(path))
+                        rules_settled &= tokio::fs::try_exists(tunnel.native_directory().join(path))
                             .await
                             .unwrap_or(false);
                     }
                 }
             }
         }
-        if ready && files_ready {
+
+        let proxies_all_settled = proxy_ready + proxy_failed >= proxy_total;
+        let partial_grace_elapsed = first_proxy_success
+            .is_some_and(|since| since.elapsed() >= PARTIAL_PROVIDER_GRACE);
+
+        if rules_settled && (proxies_all_settled || (proxy_ready > 0 && partial_grace_elapsed)) {
+            if proxy_total > 0 && proxy_ready == 0 && !has_inline_proxies {
+                return Err(last_proxy_err.into());
+            }
+            if proxy_failed > 0 || proxy_ready < proxy_total {
+                let incomplete = proxy_total.saturating_sub(proxy_ready);
+                crate::modules::logger::log_warn(&format!(
+                    "[NativeProfile] partial_proxy_providers_ready: ready={proxy_ready}, total={proxy_total}, incomplete={incomplete}"
+                ));
+            }
             return Ok(());
         }
+
         if !tunnel.is_running() {
             return Err(ERROR.into());
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+}
+
+fn is_builtin_proxy_target(name: &str, metadata: &Value) -> bool {
+    matches!(
+        name,
+        "DIRECT" | "REJECT" | "REJECT-DROP" | "PASS" | "PASS-RULE" | "COMPATIBLE"
+    ) || matches!(
+        metadata["type"].as_str(),
+        Some("Direct" | "Reject" | "RejectDrop" | "Pass" | "Compatible" | "Dns")
+    )
 }
 
 fn catalog(
@@ -643,6 +888,22 @@ fn catalog(
     let mut nodes = Vec::new();
     let mut groups = Vec::new();
     let entry = profile.entry();
+
+    // Index original YAML proxy-groups order and `hidden` metadata so the UI shows
+    // groups in the author's exact order and distinguishes hidden auto-groups.
+    let mut group_order: HashMap<String, usize> = HashMap::new();
+    let mut group_hidden: HashMap<String, bool> = HashMap::new();
+    if let Some(cfg_groups) = profile.config["proxy-groups"].as_array() {
+        for (idx, g) in cfg_groups.iter().enumerate() {
+            if let Some(gname) = g["name"].as_str() {
+                group_order.entry(gname.to_owned()).or_insert(idx);
+                if let Some(h) = g.get("hidden").and_then(Value::as_bool) {
+                    group_hidden.insert(gname.to_owned(), h);
+                }
+            }
+        }
+    }
+
     for (name, proxy) in proxies["proxies"].as_object().ok_or(ERROR)? {
         if name == &entry {
             continue;
@@ -650,59 +911,102 @@ fn catalog(
         let name = label(name)?;
         profile.names.insert(name.clone(), name.clone());
         if let Some(members) = proxy["all"].as_array() {
-            profile.members.insert(
-                name.clone(),
-                members
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-            );
-            let kind = match proxy["type"].as_str() {
-                Some("Selector") => "select",
-                Some("URLTest") => "url-test",
-                Some("Fallback") => "fallback",
-                Some("LoadBalance") => "load-balance",
-                Some("Relay") => "relay",
+            let member_list: Vec<String> = members
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            profile.members.insert(name.clone(), member_list.clone());
+            let raw_type = proxy["type"].as_str().unwrap_or("");
+            let kind = match raw_type {
+                "Selector" => "select",
+                "URLTest" => "url-test",
+                "Fallback" => "fallback",
+                "LoadBalance" => "load-balance",
+                "Relay" => "relay",
                 _ => "native",
             };
+            let hidden = proxy
+                .get("hidden")
+                .and_then(Value::as_bool)
+                .or_else(|| group_hidden.get(&name).copied())
+                .unwrap_or(false);
             groups.push(ParsedGroup {
                 id: super::id("group", &name),
                 name: name.clone(),
                 kind: kind.into(),
-                members: members
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
+                members: member_list,
                 url: proxy["testUrl"].as_str().map(str::to_owned),
                 interval: None,
                 tolerance: None,
                 error: None,
-                native: Some(json!({"default-selected":proxy["now"]})),
+                native: Some(json!({
+                    "default-selected": proxy["now"],
+                    "group-type": raw_type,
+                    "hidden": hidden
+                })),
             });
         } else {
+            // Exclude Mihomo built-in pseudo-targets (`DIRECT`, `REJECT`, `REJECT-DROP`,
+            // `PASS`, `COMPATIBLE`, `Dns`) from the user's selectable proxy `nodes`.
+            if is_builtin_proxy_target(&name, proxy) {
+                continue;
+            }
             nodes.push(node(&name, name.clone(), None, proxy));
         }
     }
-    for (provider, data) in providers["providers"].as_object().ok_or(ERROR)? {
-        if profile.config["proxy-providers"].get(provider).is_none() {
-            continue;
+
+    // Preserve user's configured group order (placing GLOBAL/unlisted groups last).
+    groups.sort_by_key(|g| {
+        if g.name == "GLOBAL" {
+            (2usize, usize::MAX)
+        } else if let Some(&idx) = group_order.get(&g.name) {
+            (0usize, idx)
+        } else {
+            (1usize, usize::MAX)
         }
-        for proxy in data["proxies"].as_array().ok_or(ERROR)? {
-            let raw = label(proxy["name"].as_str().ok_or(ERROR)?)?;
-            let label = if nodes.iter().any(|n| n.name == raw) {
-                label(&format!("{raw} ({provider})"))?
-            } else {
-                raw.clone()
+    });
+
+    let mut used_node_labels: HashSet<String> = nodes.iter().map(|n| n.name.clone()).collect();
+    if let Some(provider_map) = providers["providers"].as_object() {
+        for (provider, data) in provider_map {
+            if profile.config["proxy-providers"].get(provider).is_none() {
+                continue;
+            }
+            let Some(provider_proxies) = data["proxies"].as_array() else {
+                continue;
             };
-            profile
-                .names
-                .entry(raw.clone())
-                .or_insert_with(|| label.clone());
-            nodes.push(node(&label, raw, Some(provider.clone()), proxy));
+            for proxy in provider_proxies {
+                let raw = label(proxy["name"].as_str().ok_or(ERROR)?)?;
+                if is_builtin_proxy_target(&raw, proxy) {
+                    continue;
+                }
+                let display_label = if used_node_labels.insert(raw.clone()) {
+                    raw.clone()
+                } else {
+                    let first_alt = label(&format!("{raw} ({provider})"))?;
+                    if used_node_labels.insert(first_alt.clone()) {
+                        first_alt
+                    } else {
+                        let mut suffix = 2usize;
+                        loop {
+                            let candidate = label(&format!("{raw} ({provider} {suffix})"))?;
+                            if used_node_labels.insert(candidate.clone()) {
+                                break candidate;
+                            }
+                            suffix += 1;
+                        }
+                    }
+                };
+                profile
+                    .names
+                    .entry(raw.clone())
+                    .or_insert_with(|| display_label.clone());
+                nodes.push(node(&display_label, raw, Some(provider.clone()), proxy));
+            }
         }
     }
+
     let mut name = if profile.rules_name.is_empty() {
         "Mihomo".to_owned()
     } else {
@@ -715,7 +1019,7 @@ fn catalog(
         id: super::id("native", "rules"),
         name,
         protocol: "profile".into(),
-        outbound: Some(json!({"type":"mihomo-profile-ref","rules":true})),
+        outbound: Some(json!({"type": "mihomo-profile-ref", "rules": true})),
         error: None,
     });
     profile.snapshot_id = assets::put(&serde_json::to_vec(&profile).map_err(|_| ERROR)?)?;
@@ -741,7 +1045,7 @@ fn node(label: &str, name: String, provider: Option<String>, metadata: &Value) -
             .as_str()
             .unwrap_or("native")
             .to_ascii_lowercase(),
-        outbound: Some(json!({"type":"mihomo-profile-ref","name":name,"provider":provider})),
+        outbound: Some(json!({"type": "mihomo-profile-ref", "name": name, "provider": provider})),
         error: None,
     }
 }
@@ -754,7 +1058,7 @@ pub fn binding_target(
     let target = if let Some(node) = catalog.nodes.iter().find(|n| n.id == item_id) {
         node.outbound.clone().ok_or(ERROR)?
     } else {
-        json!({"name":catalog.groups.iter().find(|g| g.id == item_id).ok_or(ERROR)?.name})
+        json!({"name": catalog.groups.iter().find(|g| g.id == item_id).ok_or(ERROR)?.name})
     };
     let mut selections = BTreeMap::new();
     for group in &catalog.groups {
@@ -775,4 +1079,342 @@ pub fn binding_target(
         }
     }
     Ok((target, selections))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    /// Build a fully redacted synthetic fixture mirroring the structural complexity
+    /// of real multi-provider global configs (0 inline proxies, 7 HTTP providers with
+    /// duplicate `path`, 11 anchors, 63 transitive merges, `OT_FILTER` negative
+    /// lookahead, SMP Unicode group names, `dns.hosts`, mixed int/string sniffer ports,
+    /// `tun.enable: true`, `rule-providers` + `rules`).
+    fn synthetic_global_config_yaml() -> String {
+        let mut yaml = String::from(
+            r#"# Synthetic redacted global profile fixture (zero real URLs or secrets)
+mixed-port: 7890
+allow-lan: false
+mode: rule
+log-level: info
+ipv6: true
+unified-delay: true
+tcp-concurrent: true
+global-client-fingerprint: chrome
+
+SUBS: &SUBS [Provider_01 ,Provider_02 ,Provider_03 ,Provider_04 ,Provider_05 ,Provider_06 ,Provider_07]
+FILTER: &FILTER "(?i)expire|traffic|reset|domain|info"
+AI_FILTER: &AI_FILTER "(?i)expire|traffic|reset|HK|CN"
+OT_FILTER: &OT_FILTER "^(?i)(?!.*(HK|US|JP|SG|TW|KR|UK|DE)).*$"
+HEALTH_CHECK: &HEALTH_CHECK
+  { url: https://cp.cloudflare.com/generate_204, interval: 300, timeout: 3000, lazy: true }
+AUTO_T: &AUTO_T { <<: *HEALTH_CHECK, type: url-test, tolerance: 80, enable: true, exclude-filter: *FILTER }
+FALLBACK_T: &FALLBACK_T { <<: *HEALTH_CHECK, type: fallback, tolerance: 80, enable: true, exclude-filter: *FILTER }
+SELECT_T: &SELECT_T { type: select, exclude-filter: *FILTER }
+_default_mrs_domain: &_default_mrs_domain { type: http, behavior: domain, format: mrs, interval: 86400 }
+_default_mrs_ip: &_default_mrs_ip { type: http, behavior: ipcidr, format: mrs, interval: 86400 }
+_default_yaml_classical: &_default_yaml_classical { type: http, behavior: classical, format: yaml, interval: 86400 }
+
+proxy-providers:
+  Provider_01: { type: http, url: https://p1.invalid/sub, path: ./providers/p1.yaml, interval: 3600, override: { additional-suffix: " [P1]" } }
+  Provider_02: { type: http, url: https://p2.invalid/sub, path: ./providers/p2.yaml, interval: 3600, override: { additional-suffix: " [P2]" } }
+  Provider_03: { type: http, url: https://p3.invalid/sub, path: ./providers/p3.yaml, interval: 3600, override: { additional-suffix: " [P3]" } }
+  Provider_04: { type: http, url: https://p4.invalid/sub, path: ./providers/p4.yaml, interval: 3600, override: { additional-suffix: " [P4]" } }
+  Provider_05: { type: http, url: https://p5.invalid/sub, path: ./providers/shared_01_7.yaml, interval: 3600, override: { additional-suffix: " [P5]" } }
+  Provider_06: { type: http, url: https://p6.invalid/sub, path: ./providers/p6.yaml, interval: 3600, override: { additional-suffix: " [P6]" } }
+  Provider_07: { type: http, url: https://p7.invalid/sub, path: ./providers/shared_01_7.yaml, interval: 3600, override: { additional-suffix: " [P7]" } }
+
+sniffer:
+  enable: true
+  parse-pure-ip: true
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+
+tun:
+  enable: true
+  stack: mixed
+
+dns:
+  enable: true
+  listen: 0.0.0.0:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  hosts:
+    test.invalid: 127.0.0.1
+  nameserver-policy:
+    "rule-set:cn_domain":
+      - https://223.5.5.5/dns-query
+
+rule-providers:
+  cn_domain: { <<: *_default_mrs_domain, url: https://rules.invalid/cn.mrs, path: ./ruleset/cn.mrs }
+  telegram: { <<: *_default_mrs_domain, url: https://rules.invalid/tg.mrs, path: ./ruleset/telegram.mrs }
+  telegram_ip: { <<: *_default_mrs_ip, url: https://rules.invalid/tg_ip.mrs, path: ./ruleset/telegram.mrs }
+  custom_classical: { <<: *_default_yaml_classical, url: https://rules.invalid/custom.yaml, path: ./ruleset/custom.yaml }
+
+proxy-groups:
+  - { name: "𝑭𝑰𝑵𝑨𝑳", <<: *SELECT_T, proxies: ["𝑪𝒐𝒓𝒆 𝑷𝒐𝒐𝒍", "𝑨𝑰-𝑶𝒏𝒍𝒚", "DIRECT"], icon: https://icons.invalid/final.png }
+  - { name: "𝑪𝒐𝒓𝒆 𝑷𝒐𝒐𝒍", <<: *AUTO_T, use: *SUBS, hidden: true }
+  - { name: "𝑨𝑰-𝑶𝒏𝒍𝒚", <<: *FALLBACK_T, use: *SUBS, exclude-filter: *AI_FILTER }
+  - { name: "𝑶𝒕𝒉𝒆𝒓𝒔", <<: *AUTO_T, use: *SUBS, filter: *OT_FILTER, hidden: true }
+"#,
+        );
+        // Add 53 more merged groups to reach 63 total `<<` merges (2 template + 4 rule-providers + 4 + 53 = 63).
+        for i in 0..53 {
+            yaml.push_str(&format!(
+                "  - {{ name: \"𝑮𝒓𝒐𝒖𝒑-{i}\", <<: *AUTO_T, use: *SUBS, hidden: true }}\n"
+            ));
+        }
+        yaml.push_str("rules:\n  - RULE-SET,cn_domain,DIRECT\n  - MATCH,𝑭𝑰𝑵𝑨𝑳\n");
+        yaml
+    }
+
+    #[test]
+    fn parses_redacted_global_config_and_hashes_duplicate_provider_paths_deterministically() {
+        let yaml = synthetic_global_config_yaml();
+        let doc = document(&yaml).unwrap().expect("must detect native profile");
+        assert!(doc.get("proxies").is_none());
+        assert_eq!(doc["proxy-providers"].as_object().unwrap().len(), 7);
+        assert_eq!(doc["proxy-groups"].as_array().unwrap().len(), 57);
+
+        let ai_group = &doc["proxy-groups"][2];
+        assert_eq!(ai_group["name"], "𝑨𝑰-𝑶𝒏𝒍𝒚");
+        assert_eq!(ai_group["type"], "fallback");
+        assert_eq!(ai_group["interval"], 300);
+        assert_eq!(ai_group["exclude-filter"], "(?i)expire|traffic|reset|HK|CN");
+
+        let others = &doc["proxy-groups"][3];
+        assert_eq!(others["filter"], "^(?i)(?!.*(HK|US|JP|SG|TW|KR|UK|DE)).*$");
+
+        let cancel = AtomicBool::new(false);
+        let profile = prepare_sync(doc, String::new(), "PROFILE".into(), &cancel).unwrap();
+
+        // Duplicate `path: ./providers/shared_01_7.yaml` on Provider_05 & Provider_07 must hash
+        // to distinct, deterministic `cockpit-pp-<16hex>.cache` paths.
+        let p5 = profile.config["proxy-providers"]["Provider_05"]["path"]
+            .as_str()
+            .unwrap();
+        let p7 = profile.config["proxy-providers"]["Provider_07"]["path"]
+            .as_str()
+            .unwrap();
+        assert!(p5.starts_with("cockpit-pp-") && p5.ends_with(".cache"));
+        assert!(p7.starts_with("cockpit-pp-") && p7.ends_with(".cache"));
+        assert_ne!(p5, p7);
+        assert_eq!(
+            p5,
+            provider_cache_path("proxy-providers", "Provider_05", "https://p5.invalid/sub")
+        );
+
+        // Duplicate rule-provider `path: ./ruleset/telegram.mrs` also gets distinct deterministic paths.
+        let tg = profile.config["rule-providers"]["telegram"]["path"]
+            .as_str()
+            .unwrap();
+        let tg_ip = profile.config["rule-providers"]["telegram_ip"]["path"]
+            .as_str()
+            .unwrap();
+        assert_ne!(tg, tg_ip);
+        assert!(tg.starts_with("cockpit-rp-"));
+    }
+
+    #[test]
+    fn inventory_and_batch_latency_configs_strip_rule_providers_tun_and_sniffer() {
+        let yaml = synthetic_global_config_yaml();
+        let doc = document(&yaml).unwrap().unwrap();
+        let cancel = AtomicBool::new(false);
+        let profile = prepare_sync(doc, String::new(), "PROFILE".into(), &cancel).unwrap();
+
+        let follow_net = NetworkOptions {
+            tun_bypass_mode: Some("follow_system".into()),
+            ..Default::default()
+        };
+
+        // 1. Inventory mode config MUST strip `rule-providers`, `rules`, `tun`, `sniffer`,
+        //    and `dns.nameserver-policy` rule-set references!
+        let inv = configuration_with_network(
+            &profile,
+            &json!({"rules": true, "inventory": true}),
+            17890,
+            "user",
+            "pass",
+            &follow_net,
+        )
+        .unwrap();
+        assert!(inv.get("rule-providers").is_none());
+        assert!(inv.get("global-client-fingerprint").is_none());
+        assert_eq!(inv["rules"], json!(["MATCH,DIRECT"]));
+        assert_eq!(inv["tun"], json!({"enable": false}));
+        assert_eq!(inv["sniffer"], json!({"enable": false}));
+        assert_eq!(inv["dns"]["enhanced-mode"], json!("normal"));
+        assert!(inv["dns"].get("listen").is_none());
+        assert!(inv["dns"]["nameserver-policy"]
+            .as_object()
+            .unwrap()
+            .is_empty());
+        assert_eq!(inv["proxy-providers"].as_object().unwrap().len(), 7);
+
+        // 2. Batch latency config MUST have ONLY proxies/proxy-providers/proxy-groups,
+        //    MATCH,DIRECT, unified-delay, external-controller, secret, ZERO rule-providers,
+        //    ZERO ingress ports, ZERO tun/sniffer!
+        let batch_raw = configuration_for_batch_latency(
+            &profile,
+            "127.0.0.1:49999",
+            "secret-token",
+            &follow_net,
+        )
+        .unwrap();
+        let batch: Value = serde_json::from_str(&batch_raw).unwrap();
+        assert_eq!(batch["external-controller"], "127.0.0.1:49999");
+        assert_eq!(batch["secret"], "secret-token");
+        assert_eq!(batch["unified-delay"], true);
+        assert_eq!(batch["rules"], json!(["MATCH,DIRECT"]));
+        assert_eq!(batch["tun"], json!({"enable": false}));
+        assert_eq!(batch["sniffer"], json!({"enable": false}));
+        assert!(batch.get("rule-providers").is_none());
+        assert!(batch.get("global-client-fingerprint").is_none());
+        assert!(batch.get("mixed-port").is_none());
+        assert!(batch.get("port").is_none());
+        assert!(batch.get("socks-port").is_none());
+        assert_eq!(batch["proxy-providers"].as_object().unwrap().len(), 7);
+        assert_eq!(batch["proxy-groups"].as_array().unwrap().len(), 57);
+    }
+
+    #[test]
+    fn catalog_excludes_builtins_and_preserves_modern_protocols_and_group_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::modules::account::TEST_DATA_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_test = std::env::var_os("COCKPIT_TOOLS_TEST_DATA_DIR");
+        let prev_data = std::env::var_os("COCKPIT_TOOLS_DATA_DIR");
+        std::env::set_var("COCKPIT_TOOLS_TEST_DATA_DIR", dir.path());
+        std::env::set_var("COCKPIT_TOOLS_DATA_DIR", dir.path());
+
+        let yaml = synthetic_global_config_yaml();
+        let doc = document(&yaml).unwrap().unwrap();
+        let cancel = AtomicBool::new(false);
+        let profile = prepare_sync(doc, String::new(), "GlobalProfile".into(), &cancel).unwrap();
+
+        // Simulate Mihomo `/proxies` and `/providers/proxies` responses containing
+        // built-in pseudo-targets plus modern v1.19+ nodes (anytls, vless mlkem768, hy2 mport).
+        let proxies_resp = json!({
+            "proxies": {
+                "DIRECT": { "type": "Direct" },
+                "REJECT": { "type": "Reject" },
+                "REJECT-DROP": { "type": "RejectDrop" },
+                "PASS": { "type": "Pass" },
+                "COMPATIBLE": { "type": "Compatible" },
+                "GLOBAL": { "type": "Selector", "all": ["DIRECT", "𝑭𝑰𝑵𝑨𝑳"], "now": "𝑭𝑰𝑵𝑨𝑳" },
+                "𝑨𝑰-𝑶𝒏𝒍𝒚": { "type": "Fallback", "all": ["🇺🇸 VLESS-MLKEM [P1]"], "now": "🇺🇸 VLESS-MLKEM [P1]" },
+                "𝑭𝑰𝑵𝑨𝑳": { "type": "Selector", "all": ["𝑪𝒐𝒓𝒆 𝑷𝒐𝒐𝒍", "𝑨𝑰-𝑶𝒏𝒍𝒚", "DIRECT"], "now": "𝑪𝒐𝒓𝒆 𝑷𝒐𝒐𝒍" },
+                "𝑪𝒐𝒓𝒆 𝑷𝒐𝒐𝒍": { "type": "URLTest", "all": ["🇭🇰 AnyTLS [P1]", "🇯🇵 Hy2-Hop [P2]"], "now": "🇭🇰 AnyTLS [P1]", "hidden": true }
+            }
+        });
+        let providers_resp = json!({
+            "providers": {
+                "Provider_01": {
+                    "proxies": [
+                        { "name": "🇭🇰 AnyTLS [P1]", "type": "AnyTLS" },
+                        { "name": "🇺🇸 VLESS-MLKEM [P1]", "type": "Vless" },
+                        { "name": "Shared Node", "type": "Hysteria2" }
+                    ]
+                },
+                "Provider_02": {
+                    "proxies": [
+                        { "name": "🇯🇵 Hy2-Hop [P2]", "type": "Hysteria2" },
+                        { "name": "Shared Node", "type": "AnyTLS" }
+                    ]
+                }
+            }
+        });
+
+        let parsed = catalog(profile, proxies_resp, providers_resp).unwrap();
+
+        // Restore env before assertions so panic cannot poison env.
+        match prev_test {
+            Some(v) => std::env::set_var("COCKPIT_TOOLS_TEST_DATA_DIR", v),
+            None => std::env::remove_var("COCKPIT_TOOLS_TEST_DATA_DIR"),
+        }
+        match prev_data {
+            Some(v) => std::env::set_var("COCKPIT_TOOLS_DATA_DIR", v),
+            None => std::env::remove_var("COCKPIT_TOOLS_DATA_DIR"),
+        }
+
+        // Built-in pseudo-targets MUST NOT appear in selectable `nodes`.
+        for builtin in ["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"] {
+            assert!(
+                !parsed.nodes.iter().any(|n| n.name == builtin),
+                "built-in {builtin} must not pollute selectable nodes"
+            );
+        }
+
+        // Provider nodes + synthetic rules profile node present, with duplicate name deduplicated.
+        assert!(parsed.nodes.iter().any(|n| n.name == "🇭🇰 AnyTLS [P1]" && n.protocol == "anytls"));
+        assert!(parsed.nodes.iter().any(|n| n.name == "🇺🇸 VLESS-MLKEM [P1]" && n.protocol == "vless"));
+        assert!(parsed.nodes.iter().any(|n| n.name == "🇯🇵 Hy2-Hop [P2]" && n.protocol == "hysteria2"));
+        assert!(parsed.nodes.iter().any(|n| n.name == "Shared Node"));
+        assert!(parsed.nodes.iter().any(|n| n.name == "Shared Node (Provider_02)"));
+
+        // Groups MUST preserve YAML order (`𝑭𝑰𝑵𝑨𝑳`, `𝑪𝒐𝒓𝒆 𝑷𝒐𝒐𝒍`, `𝑨𝑰-𝑶𝒏𝒍𝒚`, `GLOBAL`) and `hidden` metadata!
+        let group_names: Vec<&str> = parsed.groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(group_names, vec!["𝑭𝑰𝑵𝑨𝑳", "𝑪𝒐𝒓𝒆 𝑷𝒐𝒐𝒍", "𝑨𝑰-𝑶𝒏𝒍𝒚", "GLOBAL"]);
+        assert_eq!(parsed.groups[0].native.as_ref().unwrap()["hidden"], false);
+        assert_eq!(parsed.groups[1].native.as_ref().unwrap()["hidden"], true);
+    }
+
+    #[test]
+    fn parses_modern_provider_yaml_with_anytls_mlkem_hy2_ech_and_null_fields() {
+        let provider_yaml = r#"
+proxies:
+  - name: "🇭🇰 AnyTLS | 50% !VIP"
+    type: anytls
+    server: any.invalid
+    port: 443
+    password: secret
+    sni: any.invalid
+    alpn: [h2, http/1.1]
+    client-fingerprint: chrome
+    skip-cert-verify: false
+    udp: true
+  - name: "🇺🇸 VLESS Reality MLKEM"
+    type: vless
+    server: vless.invalid
+    port: 443
+    uuid: 00000000-0000-4000-8000-000000000001
+    flow: null
+    alterId: 0
+    cipher: auto
+    encryption: none
+    tls: true
+    servername: sni.invalid
+    reality-opts:
+      public-key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      short-id: 0123
+      support-x25519mlkem768: true
+    ech-opts:
+      enable: true
+      query-server-name: ech.invalid
+  - name: "🇯🇵 Hy2 Hop"
+    type: hysteria2
+    server: hy2.invalid
+    port: 443
+    ports: "20000-30000"
+    mport: "20000-30000"
+    up: null
+    down: 200
+    password: secret
+    sni: hy2.invalid
+"#;
+        let doc = document(provider_yaml).unwrap().unwrap();
+        assert_eq!(doc["proxies"][1]["reality-opts"]["short-id"], "0123");
+        assert_eq!(
+            doc["proxies"][1]["reality-opts"]["support-x25519mlkem768"],
+            true
+        );
+        let cancel = AtomicBool::new(false);
+        let profile = prepare_sync(doc, String::new(), "Provider".into(), &cancel).unwrap();
+        assert!(profile.config["proxies"][1].get("flow").is_none());
+        assert!(profile.config["proxies"][2].get("up").is_none());
+        assert_eq!(profile.config["proxies"][2]["ports"], "20000-30000");
+    }
 }

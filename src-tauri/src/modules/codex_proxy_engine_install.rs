@@ -4,14 +4,14 @@ use super::{account, atomic_write, codex_proxy_engine, codex_proxy_engine_archiv
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU8, Ordering},
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, OnceLock,
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -254,6 +254,86 @@ fn load_record(root: &Path, pointer: &Path) -> Result<Option<Installed>, String>
     }
     Ok(Some(value))
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    mtime_nanos: u128,
+    len: u64,
+}
+
+#[derive(Clone, Debug)]
+struct VerifiedManagedEntry {
+    manifest: FileStamp,
+    files: Vec<FileStamp>,
+}
+
+static VERIFY_MANAGED_CACHE: OnceLock<Mutex<HashMap<PathBuf, VerifiedManagedEntry>>> =
+    OnceLock::new();
+
+#[cfg(test)]
+static MANAGED_HASH_COMPUTATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn managed_cache() -> &'static Mutex<HashMap<PathBuf, VerifiedManagedEntry>> {
+    VERIFY_MANAGED_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() {
+        return None;
+    }
+    let mtime_nanos = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(FileStamp {
+        path: path.to_path_buf(),
+        mtime_nanos,
+        len: meta.len(),
+    })
+}
+
+fn managed_cache_hit(binary: &Path) -> bool {
+    let cached = managed_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(binary).cloned());
+    let Some(entry) = cached else {
+        return false;
+    };
+    let still_valid = file_stamp(&entry.manifest.path).as_ref() == Some(&entry.manifest)
+        && entry
+            .files
+            .iter()
+            .all(|stamp| file_stamp(&stamp.path).as_ref() == Some(stamp));
+    if !still_valid {
+        forget_managed_verified(binary);
+    }
+    still_valid
+}
+
+fn remember_managed_verified(binary: PathBuf, entry: VerifiedManagedEntry) {
+    if let Ok(mut map) = managed_cache().lock() {
+        map.insert(binary, entry);
+    }
+}
+
+fn forget_managed_verified(binary: &Path) {
+    if let Ok(mut map) = managed_cache().lock() {
+        map.remove(binary);
+    }
+}
+
+pub(crate) fn invalidate_verification_cache() {
+    if let Ok(mut map) = managed_cache().lock() {
+        map.clear();
+    }
+    codex_proxy_engine::invalidate_version_cache();
+}
+
 /// Tiny metadata lookup only. Hash verification is asynchronous, before execution.
 pub(crate) fn managed_path() -> Result<Option<PathBuf>, String> {
     let root = root()?;
@@ -271,28 +351,53 @@ async fn verify_managed_in(root: PathBuf, binary: &Path) -> Result<(), String> {
     tokio::time::timeout(
         Duration::from_secs(12),
         tokio::task::spawn_blocking(move || {
-            let value = load_record(
-                &root,
-                &binary
-                    .parent()
-                    .ok_or("ENGINE_INSTALL_VERIFY")?
-                    .join("installed.json"),
-            )?
-            .ok_or("ENGINE_INSTALL_VERIFY")?;
+            if managed_cache_hit(&binary) {
+                return Ok(());
+            }
+            let manifest_path = binary
+                .parent()
+                .ok_or("ENGINE_INSTALL_VERIFY")?
+                .join("installed.json");
+            let value = load_record(&root, &manifest_path)?.ok_or("ENGINE_INSTALL_VERIFY")?;
             if root.join(&value.directory).join(binary_name()) != binary {
+                forget_managed_verified(&binary);
                 return Err("ENGINE_INSTALL_VERIFY".into());
             }
+            let manifest_stamp = file_stamp(&manifest_path);
             let control = InstallControl {
                 state: Arc::new(AtomicU8::new(0)),
                 deadline: Instant::now() + Duration::from_secs(10),
                 job_id: None,
             };
+            let mut verified_stamps = Vec::with_capacity(value.files.len());
             for (name, expected) in value.files {
-                if archive::file_sha256(&root.join(&value.directory).join(name), &control)
-                    .map_err(|error| if error == "ENGINE_INSTALL_TIMEOUT" { error } else { "ENGINE_INSTALL_VERIFY".into() })?
-                    != expected
-                {
+                let target_path = root.join(&value.directory).join(name);
+                #[cfg(test)]
+                MANAGED_HASH_COMPUTATIONS.fetch_add(1, Ordering::Relaxed);
+                let digest = archive::file_sha256(&target_path, &control).map_err(|error| {
+                    if error == "ENGINE_INSTALL_TIMEOUT" {
+                        error
+                    } else {
+                        "ENGINE_INSTALL_VERIFY".into()
+                    }
+                })?;
+                if digest != expected {
+                    forget_managed_verified(&binary);
                     return Err("ENGINE_INSTALL_VERIFY".into());
+                }
+                if let Some(stamp) = file_stamp(&target_path) {
+                    verified_stamps.push(stamp);
+                }
+            }
+            if let Some(manifest) = manifest_stamp {
+                if !verified_stamps.is_empty() {
+                    remember_managed_verified(
+                        binary,
+                        VerifiedManagedEntry {
+                            manifest,
+                            files: verified_stamps,
+                        },
+                    );
                 }
             }
             Ok(())
@@ -654,11 +759,13 @@ async fn install_at(
                 ));
                 "ENGINE_INSTALL_IO".to_string()
             })?;
+            invalidate_verification_cache();
             atomic_write::write_secret_string_atomic(&stage.root.join("active.json"), &pointer)
                 .map_err(|_| "ENGINE_INSTALL_IO")?;
             stage.committed = true;
             prune_releases(&stage.root, &installed.directory);
             stage.cleanup();
+            invalidate_verification_cache();
             Ok::<(), String>(())
         });
         publish.await.map_err(|_| "ENGINE_INSTALL_IO")?
@@ -853,5 +960,91 @@ fn prune_releases(root: &Path, active: &str) {
             drop(lock);
             let _ = fs::remove_dir_all(garbage);
         }
+    }
+}
+
+#[cfg(test)]
+mod verification_cache_tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    #[tokio::test]
+    async fn verify_managed_caches_by_mtime_and_len_and_invalidates_on_change() {
+        let Some(spec) = asset() else {
+            return;
+        };
+        let Some(target) = platform_target() else {
+            return;
+        };
+        invalidate_verification_cache();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().to_path_buf();
+        let release_dir_name = format!("release-{}", uuid::Uuid::new_v4());
+        let release_dir = root.join(&release_dir_name);
+        fs::create_dir_all(&release_dir).expect("create release dir");
+
+        let bin_name = binary_name();
+        let bin_path = release_dir.join(bin_name);
+        let original_bytes = b"synthetic-mihomo-binary-payload-v1";
+        fs::write(&bin_path, original_bytes).expect("write binary");
+        let digest = format!("{:x}", Sha256::digest(original_bytes));
+
+        let mut files = BTreeMap::new();
+        files.insert(bin_name.to_string(), digest);
+        let record = Installed {
+            directory: release_dir_name,
+            version: codex_proxy_engine::ENGINE_VERSION.to_string(),
+            target: target.to_string(),
+            archive_sha256: spec.sha256,
+            files,
+        };
+        fs::write(
+            release_dir.join("installed.json"),
+            serde_json::to_string(&record).expect("serialize record"),
+        )
+        .expect("write installed.json");
+
+        let before = MANAGED_HASH_COMPUTATIONS.load(Ordering::Relaxed);
+        verify_managed_in(root.clone(), &bin_path)
+            .await
+            .expect("first verify should succeed");
+        let after_first = MANAGED_HASH_COMPUTATIONS.load(Ordering::Relaxed);
+        assert!(
+            after_first > before,
+            "first verification must compute SHA-256"
+        );
+
+        // Second verification with unchanged (path, mtime, len) must hit cache without hashing.
+        verify_managed_in(root.clone(), &bin_path)
+            .await
+            .expect("cached verify should succeed");
+        let after_second = MANAGED_HASH_COMPUTATIONS.load(Ordering::Relaxed);
+        assert_eq!(
+            after_second, after_first,
+            "second verification should hit cache and skip SHA-256"
+        );
+
+        // Explicit invalidation forces re-hash.
+        invalidate_verification_cache();
+        verify_managed_in(root.clone(), &bin_path)
+            .await
+            .expect("verify after invalidation should succeed");
+        let after_invalidate = MANAGED_HASH_COMPUTATIONS.load(Ordering::Relaxed);
+        assert!(
+            after_invalidate > after_second,
+            "explicit invalidation must force SHA-256 re-verification"
+        );
+
+        // Tampering with binary length/content must auto-invalidate and fail verification.
+        fs::write(&bin_path, b"tampered-binary-longer-payload-v2").expect("tamper binary");
+        let err = verify_managed_in(root.clone(), &bin_path)
+            .await
+            .expect_err("tampered binary must fail verification");
+        assert_eq!(err, "ENGINE_INSTALL_VERIFY");
+        let after_tamper = MANAGED_HASH_COMPUTATIONS.load(Ordering::Relaxed);
+        assert!(
+            after_tamper > after_invalidate,
+            "modified file metadata must bypass cache and re-hash"
+        );
     }
 }

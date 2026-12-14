@@ -25,8 +25,8 @@ use std::{
 };
 pub use strategy::{StrategyMember, StrategyOptions};
 
-const MAX_BODY: usize = 2 * 1024 * 1024;
-const MAX_STORE: u64 = 32 * 1024 * 1024;
+const MAX_BODY: usize = 16 * 1024 * 1024;
+const MAX_STORE: u64 = 64 * 1024 * 1024;
 const MAX_SOURCES: usize = 32;
 const REFRESH_INTERVAL_MS: i64 = 6 * 60 * 60 * 1000;
 const PARSER_VERSION: u8 = 4;
@@ -70,6 +70,9 @@ struct Source {
     /// are retried in the background without blocking catalog reads.
     #[serde(default)]
     parser_version: u8,
+    /// Optional local file path remembered when importing from disk so Refresh reloads from disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_file_path: Option<String>,
 }
 /// 订阅用量（`subscription-userinfo` 响应头）：全部为数字，单位为字节与毫秒时间戳。
 #[derive(Clone, Serialize, Deserialize)]
@@ -135,6 +138,8 @@ pub struct SourceView {
     native_profile: bool,
     network: super::codex_proxy_network::NetworkOptions,
     ipv6_default: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_file_path: Option<String>,
     id: String,
     name: String,
     kind: String,
@@ -190,6 +195,8 @@ pub struct GroupView {
     issues: Vec<parser::GroupIssue>,
     insecure_node_ids: Vec<String>,
     test_url: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    hidden: bool,
 }
 fn node_udp(node: &parser::ParsedNode) -> Option<bool> {
     let outbound = node.outbound.as_ref()?;
@@ -305,13 +312,14 @@ fn view(store: &Store) -> CatalogView {
                     ipv6_default: s.catalog.native.as_ref().is_none_or(|profile| {
                         super::codex_proxy_network::ipv6_default(&profile.config)
                     }),
+                    local_file_path: s.local_file_path.clone(),
                     id: s.id.clone(),
                     name: s.name.clone(),
                     kind: s.kind.clone(),
                     updated_at: s.updated_at,
                     revision: s.revision.clone(),
                     last_attempt_at: s.last_attempt_at,
-                    auto_update: has_subscription_url(s),
+                    auto_update: has_subscription_url(s) && s.auto_update,
                     error: s.error.clone(),
                     needs_refresh: s.parser_version < PARSER_VERSION
                         && s.kind == "subscription"
@@ -398,6 +406,11 @@ fn view(store: &Store) -> CatalogView {
                                 .map(|node| node.id.clone())
                                 .collect(),
                             test_url: public_latency_url(g),
+                            hidden: g
+                                .native
+                                .as_ref()
+                                .and_then(|v| v["hidden"].as_bool())
+                                .unwrap_or(false),
                         })
                         .collect(),
                 }
@@ -501,8 +514,9 @@ fn read(path: &Path) -> Result<Store, String> {
         return Err("CATALOG_STORAGE".into());
     }
     for source in &mut store.sources {
-        // Old opt-out values are compatibility data, no longer runtime controls.
-        source.auto_update = has_subscription_url(source);
+        if !has_subscription_url(source) {
+            source.auto_update = false;
+        }
         parser::revalidate_retained_nodes(&mut source.catalog);
         revalidate_groups(&mut source.catalog).map_err(|_| "CATALOG_STORAGE")?;
     }
@@ -613,6 +627,24 @@ async fn source(id: &str) -> Result<Source, String> {
     })
     .await
 }
+
+/// Internal accessor for the pooled latency core. Never exposes subscription URLs or secrets to IPC.
+pub(crate) async fn load_source_for_latency(
+    id: &str,
+) -> Result<
+    Option<(
+        String,
+        ParsedCatalog,
+        super::codex_proxy_network::NetworkOptions,
+    )>,
+    String,
+> {
+    match source(id).await {
+        Ok(s) => Ok(Some((s.revision, s.catalog, s.network))),
+        Err(err) if err == "CATALOG_NOT_FOUND" => Ok(None),
+        Err(err) => Err(err),
+    }
+}
 /// Identity-only validation for snapshot consumers: refreshing parameters does not rebind an account.
 pub(crate) async fn reference_exists(source_id: &str, item_id: &str) -> Result<bool, String> {
     let source = match source(source_id).await {
@@ -653,9 +685,32 @@ fn safe_generated_name(raw: &str) -> Option<String> {
     }
     valid_name(&name).ok()
 }
+fn parse_decimal_u64(raw: &str, max: u64) -> Option<u64> {
+    if let Ok(value) = raw.parse::<u64>() {
+        return (value <= max).then_some(value);
+    }
+    let parsed = raw.parse::<f64>().ok()?;
+    if !parsed.is_finite() || parsed < 0.0 || parsed > max as f64 {
+        return None;
+    }
+    Some(parsed.trunc() as u64)
+}
+
+fn parse_decimal_i64(raw: &str) -> Option<i64> {
+    if let Ok(value) = raw.parse::<i64>() {
+        return (value > 0).then_some(value);
+    }
+    let parsed = raw.parse::<f64>().ok()?;
+    if !parsed.is_finite() || parsed <= 0.0 || parsed > 4_102_444_800.0 {
+        return None;
+    }
+    let value = parsed.trunc() as i64;
+    (value > 0).then_some(value)
+}
+
 /// 解析订阅响应头 `subscription-userinfo`，形如：
-/// `upload=0; download=1024; total=104857600; expire=1759999999`。
-/// 只接受已知键与十进制数字；单个字段非法时忽略该字段，全部缺失或全部非法返回 None。
+/// `upload=0; download=1024; total=104857600; expire=1759999999`（兼容浮点/科学计数法）。
+/// 只接受已知键与非负数值；单个字段非法时忽略该字段，全部缺失或全部非法返回 None。
 /// 头里可能带套餐标识等其它字段，一律忽略，也不保存响应头原文。
 fn subscription_usage(headers: &reqwest::header::HeaderMap) -> Option<SourceUsage> {
     /// 1 PiB：超过这个量级按解析错误处理，避免界面显示荒唐数值。
@@ -671,11 +726,11 @@ fn subscription_usage(headers: &reqwest::header::HeaderMap) -> Option<SourceUsag
         };
         let value = value.trim();
         match key.trim().to_ascii_lowercase().as_str() {
-            "upload" => upload = value.parse::<u64>().ok().filter(|v| *v <= MAX_BYTES),
-            "download" => download = value.parse::<u64>().ok().filter(|v| *v <= MAX_BYTES),
-            "total" => total = value.parse::<u64>().ok().filter(|v| *v <= MAX_BYTES),
+            "upload" => upload = parse_decimal_u64(value, MAX_BYTES),
+            "download" => download = parse_decimal_u64(value, MAX_BYTES),
+            "total" => total = parse_decimal_u64(value, MAX_BYTES),
             // `expire=0` 与负数都表示“没有到期时间”，不当作有效值。
-            "expire" => expire = value.parse::<i64>().ok().filter(|v| *v > 0),
+            "expire" => expire = parse_decimal_i64(value),
             _ => {}
         }
     }
@@ -690,6 +745,34 @@ fn subscription_usage(headers: &reqwest::header::HeaderMap) -> Option<SourceUsag
         at: chrono::Utc::now().timestamp_millis(),
     })
 }
+
+fn strip_profile_extension(name: &str) -> &str {
+    for suffix in [".yaml", ".yml", ".txt", ".conf"] {
+        if name.len() > suffix.len()
+            && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        {
+            return &name[..name.len() - suffix.len()];
+        }
+    }
+    name
+}
+
+fn decode_rfc5987_ext_value(raw: &str) -> Option<String> {
+    // RFC 5987 ext-value grammar: charset "'" [ language ] "'" value-chars
+    let (charset, rest) = raw.split_once('\'')?;
+    let (_lang, encoded) = rest.split_once('\'')?;
+    let charset_upper = charset.trim().to_ascii_uppercase();
+    if !matches!(
+        charset_upper.as_str(),
+        "UTF-8" | "UTF8" | "ISO-8859-1" | "US-ASCII" | "ASCII"
+    ) {
+        return None;
+    }
+    urlencoding::decode(encoded.trim())
+        .ok()
+        .map(|s| s.into_owned())
+}
+
 fn subscription_title(headers: &reqwest::header::HeaderMap) -> Option<String> {
     use base64::Engine as _;
     if let Some(title) = headers
@@ -699,7 +782,7 @@ fn subscription_title(headers: &reqwest::header::HeaderMap) -> Option<String> {
     {
         let decoded = if let Some(encoded) = title.strip_prefix("base64:") {
             base64::engine::general_purpose::STANDARD
-                .decode(encoded)
+                .decode(encoded.trim())
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok())
         } else {
@@ -721,22 +804,21 @@ fn subscription_title(headers: &reqwest::header::HeaderMap) -> Option<String> {
             let Some((k, v)) = field.trim().split_once('=') else {
                 continue;
             };
-            if !k.eq_ignore_ascii_case(key) {
+            if !k.trim().eq_ignore_ascii_case(key) {
                 continue;
             }
-            let value = v.trim().trim_matches('"');
-            let value = if key == "filename*" {
-                value
-                    .strip_prefix("UTF-8''")
-                    .or_else(|| value.strip_prefix("utf-8''"))?
+            let raw_val = v.trim().trim_matches('"').trim_matches('\'');
+            let decoded = if key == "filename*" {
+                match decode_rfc5987_ext_value(raw_val) {
+                    Some(decoded) => decoded,
+                    None => continue,
+                }
             } else {
-                value
+                urlencoding::decode(raw_val)
+                    .map(|s| s.into_owned())
+                    .unwrap_or_else(|_| raw_val.to_owned())
             };
-            let value = urlencoding::decode(value).ok()?;
-            let name = value
-                .strip_suffix(".yaml")
-                .or_else(|| value.strip_suffix(".yml"))
-                .unwrap_or(&value);
+            let name = strip_profile_extension(&decoded);
             if let Some(name) = safe_generated_name(name) {
                 return Some(name);
             }
@@ -805,23 +887,29 @@ pub async fn latency(
 ) -> Result<super::codex_proxy_probe::LatencyResult, String> {
     latency_with_preflight(
         request_id,
-        Duration::from_secs(10),
+        Duration::from_secs(30),
         super::codex_proxy_engine_preflight::require(),
         async {
             let s = source(&source_id).await?;
             if s.revision != revision {
                 return Err("CATALOG_CHANGED".into());
             }
-            let (input, test_url) = blocking(move || {
-                let test_url = latency_target_url(&s.catalog, &node_id, group_id.as_deref())?;
-                let input = binding::with_network(
-                    &binding::encode(&s.id, &s.name, &node_id, &s.catalog, &BTreeMap::new())?,
-                    s.network,
-                )?;
-                Ok((input, test_url))
+            let catalog_for_url = s.catalog.clone();
+            let node_for_url = node_id.clone();
+            let test_url = blocking(move || {
+                latency_target_url(&catalog_for_url, &node_for_url, group_id.as_deref())
             })
             .await?;
-            super::codex_proxy_probe::latency_resource(input, test_url).await
+            super::codex_proxy_latency_pool::measure_single_node(
+                &s.id,
+                &s.revision,
+                &s.catalog,
+                &s.network,
+                &node_id,
+                &test_url,
+                Duration::from_secs(8),
+            )
+            .await
         },
     )
     .await
@@ -963,11 +1051,43 @@ fn commit(state: &AtomicU8) -> Result<(), String> {
         .map(|_| ())
         .map_err(|_| "CATALOG_CANCELLED".into())
 }
+fn parse_url_with_bare_at_in_userinfo(trimmed: &str) -> Result<url::Url, url::ParseError> {
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        return Ok(parsed);
+    }
+    let Some(scheme_end) = trimmed.find("://") else {
+        return url::Url::parse(trimmed);
+    };
+    let after_scheme = &trimmed[scheme_end + 3..];
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    let Some(last_at) = authority.rfind('@') else {
+        return url::Url::parse(trimmed);
+    };
+    let userinfo = &authority[..last_at];
+    if !userinfo.contains('@') {
+        return url::Url::parse(trimmed);
+    }
+    let escaped_userinfo = userinfo.replace('@', "%40");
+    let hostport = &authority[last_at + 1..];
+    let rest = &after_scheme[authority_end..];
+    let rebuilt = format!(
+        "{}://{}@{}{}",
+        &trimmed[..scheme_end],
+        escaped_userinfo,
+        hostport,
+        rest
+    );
+    url::Url::parse(&rebuilt)
+}
+
 fn subscription_url(input: &str) -> Result<url::Url, String> {
     if input.len() > 8192 || input.chars().any(char::is_control) {
         return Err("CATALOG_URL".into());
     }
-    let u = url::Url::parse(input.trim()).map_err(|_| "CATALOG_URL")?;
+    let u = parse_url_with_bare_at_in_userinfo(input.trim()).map_err(|_| "CATALOG_URL")?;
     if !matches!(u.scheme(), "http" | "https") || u.host_str().is_none() {
         return Err("CATALOG_URL".into());
     }
@@ -989,15 +1109,13 @@ async fn fetch(input: &str) -> Result<Download, String> {
 }
 
 fn subscription_client_builder() -> reqwest::ClientBuilder {
-    // Providers negotiate their output using this compatibility token. Plain
-    // "Clash" can silently strip VLESS/Hysteria2 and their groups from responses.
-    // Keep our application identity; this does not claim we run a Mihomo engine.
+    // Providers negotiate Clash Meta / FlClash / Clash Verge output using these tokens.
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .https_only(false)
-        .user_agent("clash.meta/CockpitTools")
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(30))
+        .user_agent("FlClash/v0.8.92 clash-verge/v2.2.3")
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(45))
 }
 
 async fn fetch_with_client(
@@ -1073,7 +1191,12 @@ async fn read_response(mut response: reqwest::Response) -> Result<String, String
         }
         body.extend_from_slice(&chunk);
     }
-    String::from_utf8(body).map_err(|_| "CATALOG_FORMAT".into())
+    let decompressed = super::codex_proxy_yaml_preprocess::decompress_if_needed(&body)
+        .map_err(|_| "CATALOG_FORMAT".to_string())?;
+    if decompressed.len() > MAX_BODY {
+        return Err("CATALOG_LIMIT".into());
+    }
+    String::from_utf8(decompressed).map_err(|_| "CATALOG_FORMAT".into())
 }
 
 fn download_failure(code: &'static str, status: Option<u16>) -> String {
@@ -1118,9 +1241,6 @@ fn download_cause_code(mut cause: Option<&(dyn std::error::Error + 'static)>) ->
     "CATALOG_DOWNLOAD"
 }
 
-async fn parsed(input: String) -> Result<ParsedCatalog, String> {
-    parsed_with_options(input, String::new(), "PROFILE".into()).await
-}
 async fn parsed_with_options(
     input: String,
     directory: String,
@@ -1139,6 +1259,7 @@ async fn parsed_with_mode(
     }
     let candidate = input.clone();
     if let Some(config) = blocking(move || parser::native::document(&candidate)).await? {
+        super::codex_proxy_engine_preflight::require().await?;
         return parser::native::inspect_mode(config, directory, rules_name, refreshing).await;
     }
     blocking(move || parser::parse(&input)).await
@@ -1149,7 +1270,7 @@ async fn cancellable<T>(
 ) -> Result<T, String> {
     let result = tokio::select! {
         _ = op.cancelled() => Err("CATALOG_CANCELLED".into()),
-        result = tokio::time::timeout(Duration::from_secs(45), work) =>
+        result = tokio::time::timeout(Duration::from_secs(60), work) =>
             result.unwrap_or_else(|_| Err("CATALOG_TIMEOUT".into())),
     };
     if result.is_err() {
@@ -1212,6 +1333,7 @@ pub async fn import(
             let native_config = blocking(move || parser::native::document(&candidate)).await?;
             let opts = options.clone();
             let prepared = if let Some(config) = native_config {
+                super::codex_proxy_engine_preflight::require().await?;
                 let catalog = parser::native::inspect(
                     config,
                     options.resource_directory.clone(),
@@ -1301,11 +1423,360 @@ pub async fn import(
                     strategy_members: None,
                     usage,
                     parser_version: PARSER_VERSION,
+                    local_file_path: None,
                 });
                 Ok(view(store))
             })
         })
         .await
+    })
+    .await
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileImportPreview {
+    pub native_profile: bool,
+    pub pending_providers: usize,
+    pub structured: bool,
+    pub rows: Vec<manual::PreviewRow>,
+    pub valid: usize,
+    pub invalid: usize,
+    pub duplicates: usize,
+    pub suggested_name: Option<String>,
+    pub warnings: Vec<String>,
+    pub skipped_count: usize,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFileRequest {
+    #[serde(default)]
+    pub name: Option<String>,
+    pub path: String,
+    #[serde(default = "default_true")]
+    pub persist_path: bool,
+    #[serde(default)]
+    pub resource_directory: Option<String>,
+    #[serde(default = "default_true")]
+    pub skip_invalid: bool,
+    #[serde(default)]
+    pub update_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(default)]
+    pub rules_name: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFileResult {
+    pub sources: Vec<SourceView>,
+    pub warnings: Vec<String>,
+    pub skipped_count: usize,
+}
+
+fn normalize_display_path_str(raw: &str) -> String {
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_owned()
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn normalize_display_path(path: &Path) -> String {
+    normalize_display_path_str(&path.to_string_lossy())
+}
+
+fn read_local_file_text(raw_path: &str) -> Result<(PathBuf, String), String> {
+    use std::io::Read as _;
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.contains('\0') {
+        return Err("CATALOG_FILE_READ".into());
+    }
+    let file_path = PathBuf::from(trimmed);
+    let metadata = match fs::metadata(&file_path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err("CATALOG_FILE_NOT_FOUND".into());
+        }
+        Err(_) => return Err("CATALOG_FILE_READ".into()),
+    };
+    if !metadata.is_file() {
+        return Err("CATALOG_FILE_READ".into());
+    }
+    if metadata.len() > MAX_BODY as u64 {
+        return Err("CATALOG_FILE_TOO_LARGE".into());
+    }
+    let file = fs::File::open(&file_path).map_err(|_| "CATALOG_FILE_READ")?;
+    let mut raw = Vec::new();
+    file.take((MAX_BODY + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|_| "CATALOG_FILE_READ")?;
+    if raw.len() > MAX_BODY {
+        return Err("CATALOG_FILE_TOO_LARGE".into());
+    }
+    let decompressed = super::codex_proxy_yaml_preprocess::decompress_if_needed(&raw)
+        .map_err(|_| "CATALOG_FORMAT".to_string())?;
+    if decompressed.len() > MAX_BODY {
+        return Err("CATALOG_FILE_TOO_LARGE".into());
+    }
+    let text = String::from_utf8(decompressed).map_err(|_| "CATALOG_FORMAT".to_string())?;
+    let canonical = file_path.canonicalize().unwrap_or(file_path);
+    Ok((canonical, text))
+}
+
+fn suggested_name_from_path(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_string_lossy();
+    let stripped = strip_profile_extension(&stem);
+    safe_generated_name(stripped)
+}
+
+/// Preview a local proxy configuration or share-link file without requiring Mihomo preflight.
+pub async fn preview_local_file(file_path: String) -> Result<FileImportPreview, String> {
+    blocking(move || preview_local_file_at(&path()?, &file_path)).await
+}
+
+fn preview_local_file_at(store_path: &Path, file_path: &str) -> Result<FileImportPreview, String> {
+    let (canonical, text) = read_local_file_text(file_path)?;
+    let suggested_name = suggested_name_from_path(&canonical);
+    let mut warnings = Vec::new();
+
+    if let Some(doc) = parser::native::document(&text)? {
+        let pending_providers = doc
+            .get("proxy-providers")
+            .and_then(Value::as_object)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let inline_proxies = doc
+            .get("proxies")
+            .and_then(Value::as_array)
+            .map(|a| a.len())
+            .unwrap_or(0);
+        let has_file_provider = ["proxy-providers", "rule-providers"].iter().any(|section| {
+            doc.get(*section)
+                .and_then(Value::as_object)
+                .is_some_and(|map| {
+                    map.values().any(|entry| {
+                        entry["type"] == "file"
+                            && entry["payload"]
+                                .as_array()
+                                .is_none_or(|items| items.is_empty())
+                    })
+                })
+        });
+        if has_file_provider {
+            warnings.push("PROXY_PROFILE_DIRECTORY".into());
+        }
+        return Ok(FileImportPreview {
+            native_profile: true,
+            pending_providers,
+            structured: true,
+            rows: vec![],
+            valid: inline_proxies,
+            invalid: 0,
+            duplicates: 0,
+            suggested_name,
+            warnings,
+            skipped_count: 0,
+        });
+    }
+
+    let mut opts = manual::ImportOptions::default();
+    opts.skip_invalid = true;
+    let existing = fingerprints(&read(store_path)?);
+    let prepared = manual::prepare(&text, &opts, &existing)?;
+    let skipped_count = prepared.preview.invalid;
+    if skipped_count > 0 {
+        warnings.push("IMPORT_SKIPPED_INVALID".into());
+    }
+    Ok(FileImportPreview {
+        native_profile: prepared.preview.native_profile,
+        pending_providers: prepared.preview.pending_providers,
+        structured: prepared.preview.structured,
+        rows: prepared.preview.rows,
+        valid: prepared.preview.valid,
+        invalid: prepared.preview.invalid,
+        duplicates: prepared.preview.duplicates,
+        suggested_name,
+        warnings,
+        skipped_count,
+    })
+}
+
+/// Import a local `.yaml`/`.yml`/`.txt`/`.conf` proxy file (native Clash profile or plain share links).
+/// Mihomo preflight is enforced ONLY when the file is a native Clash profile.
+pub async fn import_local_file(request: ImportFileRequest) -> Result<ImportFileResult, String> {
+    import_local_file_at(path()?, request).await
+}
+
+async fn import_local_file_at(
+    store_path: PathBuf,
+    request: ImportFileRequest,
+) -> Result<ImportFileResult, String> {
+    let explicit_name = match request.name.as_deref().map(str::trim) {
+        Some(n) if !n.is_empty() => Some(valid_name(n)?),
+        _ => None,
+    };
+    let update_id = request
+        .update_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    let req_id = request
+        .request_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let op = Operation::begin(req_id)?;
+    let _source_guard = update_id
+        .as_ref()
+        .map(|id| SourceGuard::new(id.clone()))
+        .transpose()?;
+
+    cancellable(&op, async {
+        let raw_path = request.path.clone();
+        let (canonical_path, text) = blocking(move || read_local_file_text(&raw_path)).await?;
+        let file_suggested_name = suggested_name_from_path(&canonical_path);
+        let persisted_path = request
+            .persist_path
+            .then(|| normalize_display_path(&canonical_path));
+        let resource_directory = request.resource_directory.clone().unwrap_or_default();
+        let rules_name = request
+            .rules_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("PROFILE")
+            .to_owned();
+
+        let candidate = text.clone();
+        let native_config = blocking(move || parser::native::document(&candidate)).await?;
+        let mut warnings = Vec::new();
+        let skipped_count: usize;
+
+        let catalog = if let Some(config) = native_config {
+            super::codex_proxy_engine_preflight::require().await?;
+            skipped_count = 0;
+            parser::native::inspect(config, resource_directory, rules_name).await?
+        } else {
+            let store_for_read = store_path.clone();
+            let skip_invalid = request.skip_invalid;
+            let skip_duplicates = update_id.is_none();
+            let (mut catalog, preview_invalid) = blocking(move || {
+                let mut opts = manual::ImportOptions::default();
+                opts.skip_invalid = skip_invalid;
+                opts.skip_duplicates = skip_duplicates;
+                let existing = if skip_duplicates {
+                    fingerprints(&read(&store_for_read)?)
+                } else {
+                    HashSet::new()
+                };
+                let prepared = manual::prepare(&text, &opts, &existing)?;
+                Ok((prepared.catalog, prepared.preview.invalid))
+            })
+            .await?;
+
+            if preview_invalid > 0 && !request.skip_invalid {
+                return Err("IMPORT_INVALID".into());
+            }
+            skipped_count = preview_invalid;
+            if skipped_count > 0 {
+                warnings.push("IMPORT_SKIPPED_INVALID".into());
+            }
+            if request.skip_invalid {
+                catalog.nodes.retain(|n| n.error.is_none());
+                parser::validate(&mut catalog)?;
+            }
+            if catalog.nodes.is_empty() {
+                return Err("IMPORT_EMPTY".into());
+            }
+            catalog
+        };
+
+        let suggested_title = file_suggested_name.unwrap_or_else(|| {
+            if catalog.nodes.len() == 1 {
+                catalog.nodes[0].name.clone()
+            } else {
+                "Proxy list".into()
+            }
+        });
+        let name = explicit_name.unwrap_or_else(|| {
+            safe_generated_name(&suggested_title).unwrap_or_else(|| "Proxy".into())
+        });
+
+        let state = op.state.clone();
+        let update_id_for_invalidation = update_id.clone();
+        let catalog_view = blocking(move || {
+            mutate(&store_path, |store| {
+                let now = chrono::Utc::now().timestamp_millis();
+                if let Some(target_id) = update_id {
+                    let s = store
+                        .sources
+                        .iter_mut()
+                        .find(|s| s.id == target_id)
+                        .ok_or("CATALOG_NOT_FOUND")?;
+                    commit(&state)?;
+                    let mut catalog = catalog;
+                    parser::revalidate_retained_nodes(&mut catalog);
+                    revalidate_groups(&mut catalog)?;
+                    s.catalog = catalog;
+                    s.local_file_path = persisted_path;
+                    s.parser_version = PARSER_VERSION;
+                    drop_invalid_default(s);
+                    s.updated_at = now;
+                    s.last_attempt_at = Some(now);
+                    s.error = None;
+                    s.revision = uuid::Uuid::new_v4().to_string();
+                    Ok(view(store))
+                } else {
+                    if store.sources.len() >= MAX_SOURCES {
+                        return Err("CATALOG_LIMIT".into());
+                    }
+                    commit(&state)?;
+                    store.sources.push(Source {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        name,
+                        auto_update: false,
+                        kind: "manual".into(),
+                        url: None,
+                        catalog,
+                        network: Default::default(),
+                        updated_at: now,
+                        last_attempt_at: None,
+                        error: None,
+                        revision: uuid::Uuid::new_v4().to_string(),
+                        default: None,
+                        default_invalidated: false,
+                        strategy_members: None,
+                        usage: None,
+                        parser_version: PARSER_VERSION,
+                        local_file_path: persisted_path,
+                    });
+                    Ok(view(store))
+                }
+            })
+        })
+        .await?;
+
+        if let Some(updated_id) = update_id_for_invalidation {
+            super::codex_proxy_latency_pool::invalidate_source(&updated_id);
+        }
+
+        Ok(ImportFileResult {
+            sources: catalog_view.sources,
+            warnings,
+            skipped_count,
+        })
     })
     .await
 }
@@ -1378,6 +1849,7 @@ pub async fn save_strategy(
     options: StrategyOptions,
 ) -> Result<CatalogView, String> {
     let id = id.filter(|id| !id.trim().is_empty());
+    let id_for_invalidation = id.clone();
     let name = valid_name(&name)?;
     strategy::validate(&kind, &members, &options)?;
     blocking(move || {
@@ -1454,12 +1926,19 @@ pub async fn save_strategy(
                     strategy_members: Some(records),
                     usage: None,
                     parser_version: PARSER_VERSION,
+                    local_file_path: None,
                 }),
             }
             Ok(view(store))
         })
     })
     .await
+    .map(|view| {
+        if let Some(updated_id) = &id_for_invalidation {
+            super::codex_proxy_latency_pool::invalidate_source(updated_id);
+        }
+        view
+    })
 }
 /// 策略删除只允许作用于策略来源，避免误删订阅或手写来源。
 pub async fn ensure_strategy(source_id: &str) -> Result<(), String> {
@@ -1477,41 +1956,99 @@ pub async fn refresh_with_directory(
     source_id: String,
     directory: Option<String>,
 ) -> Result<CatalogView, String> {
+    refresh_with_directory_at(path()?, request_id, source_id, directory).await
+}
+
+async fn refresh_with_directory_at(
+    store_path: PathBuf,
+    request_id: String,
+    source_id: String,
+    directory: Option<String>,
+) -> Result<CatalogView, String> {
     let _guard = SourceGuard::new(source_id.clone())?;
     let op = Operation::begin(request_id)?;
-    let original = cancellable(&op, source(&source_id)).await?;
+    let store_for_read = store_path.clone();
+    let id_for_read = source_id.clone();
+    let original = cancellable(&op, async move {
+        blocking(move || {
+            read(&store_for_read)?
+                .sources
+                .into_iter()
+                .find(|s| s.id == id_for_read)
+                .ok_or_else(|| "CATALOG_NOT_FOUND".into())
+        })
+        .await
+    })
+    .await?;
     let url = original.url.clone();
+    let local_file_path = original.local_file_path.clone();
     let result = cancellable(&op, async {
-        let download = if let Some(url) = &url {
-            fetch(url).await?
-        } else {
-            let profile = original.catalog.native.as_ref().ok_or("CATALOG_INVALID")?;
-            Download {
-                body: profile.config.to_string(),
-                title: None,
-                usage: None,
-            }
-        };
-        // 有些订阅只在部分请求里带用量头：缺字段时保留上一次的数值，避免界面忽隐忽现。
-        let usage = download.usage;
         let (previous_directory, rules_name) = original
             .catalog
             .native
             .as_ref()
             .map(|p| (p.resource_directory.clone(), p.rules_name.clone()))
             .unwrap_or_default();
-        let catalog = parsed_with_mode(
-            download.body,
-            directory.unwrap_or(previous_directory),
-            rules_name,
-            true,
-        )
-        .await?;
+        let (catalog, usage) = if let Some(url) = &url {
+            let download = fetch(url).await?;
+            let usage = download.usage;
+            let catalog = parsed_with_mode(
+                download.body,
+                directory.unwrap_or(previous_directory),
+                rules_name,
+                true,
+            )
+            .await?;
+            (catalog, usage)
+        } else if let Some(local_path) = &local_file_path {
+            let path_owned = local_path.clone();
+            let (_, text) = blocking(move || read_local_file_text(&path_owned)).await?;
+            let candidate = text.clone();
+            let catalog = if let Some(config) =
+                blocking(move || parser::native::document(&candidate)).await?
+            {
+                super::codex_proxy_engine_preflight::require().await?;
+                parser::native::inspect_mode(
+                    config,
+                    directory.unwrap_or(previous_directory),
+                    rules_name,
+                    true,
+                )
+                .await?
+            } else {
+                blocking(move || {
+                    let mut opts = manual::ImportOptions::default();
+                    opts.skip_invalid = true;
+                    opts.skip_duplicates = false;
+                    let prepared = manual::prepare(&text, &opts, &HashSet::new())?;
+                    let mut catalog = prepared.catalog;
+                    catalog.nodes.retain(|n| n.error.is_none());
+                    parser::validate(&mut catalog)?;
+                    if catalog.nodes.is_empty() {
+                        return Err("IMPORT_EMPTY".into());
+                    }
+                    Ok(catalog)
+                })
+                .await?
+            };
+            (catalog, None)
+        } else {
+            let profile = original.catalog.native.as_ref().ok_or("CATALOG_INVALID")?;
+            let catalog = parsed_with_mode(
+                profile.config.to_string(),
+                directory.unwrap_or(previous_directory),
+                rules_name,
+                true,
+            )
+            .await?;
+            (catalog, None)
+        };
         let state = op.state.clone();
         let id = source_id.clone();
         let revision = original.revision.clone();
-        blocking(move || {
-            mutate(&path()?, |store| {
+        let store_for_mutate = store_path.clone();
+        let catalog_view = blocking(move || {
+            mutate(&store_for_mutate, |store| {
                 let s = store
                     .sources
                     .iter_mut()
@@ -1538,7 +2075,9 @@ pub async fn refresh_with_directory(
                 Ok(view(store))
             })
         })
-        .await
+        .await?;
+        super::codex_proxy_latency_pool::invalidate_source(&source_id);
+        Ok(catalog_view)
     })
     .await;
     if let Err(error) = &result {
@@ -1547,7 +2086,7 @@ pub async fn refresh_with_directory(
             let revision = original.revision;
             let error = error.clone();
             let _ = blocking(move || {
-                mutate(&path()?, |store| {
+                mutate(&store_path, |store| {
                     if let Some(s) = store
                         .sources
                         .iter_mut()
@@ -1567,7 +2106,8 @@ pub async fn refresh_with_directory(
 pub async fn remove(source_id: String) -> Result<CatalogView, String> {
     let operation = Operation::begin(uuid::Uuid::new_v4().to_string())?;
     let state = operation.state.clone();
-    blocking(move || {
+    let id_for_invalidation = source_id.clone();
+    let catalog_view = blocking(move || {
         mutate(&path()?, |store| {
             commit(&state)?;
             let before = store.sources.len();
@@ -1578,7 +2118,9 @@ pub async fn remove(source_id: String) -> Result<CatalogView, String> {
             Ok(view(store))
         })
     })
-    .await
+    .await?;
+    super::codex_proxy_latency_pool::invalidate_source(&id_for_invalidation);
+    Ok(catalog_view)
 }
 /// 删除来源前的影响预览，按最新落盘状态汇总账号、策略与统一代理；只读、不修改任何配置。
 pub async fn dependencies(source_id: String) -> Result<SourceDependenciesView, String> {
@@ -1823,7 +2365,7 @@ pub async fn clear_default(source_id: String) -> Result<CatalogView, String> {
     })
     .await
 }
-pub async fn set_auto_update(source_id: String, _enabled: bool) -> Result<CatalogView, String> {
+pub async fn set_auto_update(source_id: String, enabled: bool) -> Result<CatalogView, String> {
     let operation = Operation::begin(uuid::Uuid::new_v4().to_string())?;
     let state = operation.state.clone();
     blocking(move || {
@@ -1837,7 +2379,7 @@ pub async fn set_auto_update(source_id: String, _enabled: bool) -> Result<Catalo
                 return Err("CATALOG_INVALID".into());
             }
             commit(&state)?;
-            s.auto_update = true;
+            s.auto_update = enabled;
             s.revision = uuid::Uuid::new_v4().to_string();
             Ok(view(store))
         })
@@ -1854,7 +2396,8 @@ pub async fn set_network(
 ) -> Result<CatalogView, String> {
     network.validate()?;
     network.interface.clear();
-    blocking(move || {
+    let id_for_invalidation = source_id.clone();
+    let (catalog_view, changed) = blocking(move || {
         mutate(&path()?, |store| {
             let s = store
                 .sources
@@ -1864,14 +2407,19 @@ pub async fn set_network(
             if s.revision != revision {
                 return Err("CATALOG_CHANGED".into());
             }
-            if s.network != network {
+            let changed = s.network != network;
+            if changed {
                 s.network = network;
                 s.revision = uuid::Uuid::new_v4().to_string();
             }
-            Ok(view(store))
+            Ok((view(store), changed))
         })
     })
-    .await
+    .await?;
+    if changed {
+        super::codex_proxy_latency_pool::invalidate_source(&id_for_invalidation);
+    }
+    Ok(catalog_view)
 }
 pub async fn set_insecure(
     source_id: String,
@@ -1879,7 +2427,8 @@ pub async fn set_insecure(
     revision: String,
     _enabled: bool,
 ) -> Result<CatalogView, String> {
-    blocking(move || {
+    let id_for_invalidation = source_id.clone();
+    let catalog_view = blocking(move || {
         mutate(&path()?, |store| {
             let s = store
                 .sources
@@ -1907,7 +2456,9 @@ pub async fn set_insecure(
             Ok(view(store))
         })
     })
-    .await
+    .await?;
+    super::codex_proxy_latency_pool::invalidate_source(&id_for_invalidation);
+    Ok(catalog_view)
 }
 
 /// Compatibility endpoint for older clients. Node-declared TLS exceptions are
@@ -1919,7 +2470,8 @@ pub async fn set_group_insecure(
     _enabled: bool,
 ) -> Result<CatalogView, String> {
     let guard = SourceGuard::new(source_id.clone())?;
-    blocking(move || {
+    let id_for_invalidation = source_id.clone();
+    let catalog_view = blocking(move || {
         let _guard = guard;
         mutate(&path()?, |store| {
             let source = store
@@ -1959,7 +2511,9 @@ pub async fn set_group_insecure(
             Ok(view(store))
         })
     })
-    .await
+    .await?;
+    super::codex_proxy_latency_pool::invalidate_source(&id_for_invalidation);
+    Ok(catalog_view)
 }
 pub async fn snapshot(
     source_id: String,
@@ -2011,13 +2565,14 @@ fn has_subscription_url(source: &Source) -> bool {
             .as_deref()
             .is_some_and(|url| subscription_url(url).is_ok())
 }
-/// Independent maintenance: valid subscriptions refresh with the existing retry
-/// interval and source single-flight guard, regardless of legacy opt-out values.
+/// Independent maintenance: valid subscriptions with `auto_update == true` refresh
+/// with the existing retry interval and source single-flight guard.
 fn due_sources(sources: &[Source], now: i64) -> Vec<String> {
     sources
         .iter()
         .filter(|s| {
             has_subscription_url(s)
+                && s.auto_update
                 && ((s.parser_version < PARSER_VERSION
                     && s.last_attempt_at
                         .is_none_or(|attempt| attempt <= s.updated_at))
@@ -2057,5 +2612,250 @@ pub async fn auto_refresh_loop() {
                 tokio::task::yield_now().await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod catalog_upgrade_tests {
+    use super::*;
+    use flate2::{write::GzEncoder, Compression};
+    use reqwest::header::{HeaderMap, HeaderValue, CONTENT_DISPOSITION};
+    use std::io::Write;
+
+    #[test]
+    fn subscription_url_accepts_bare_at_in_userinfo() {
+        let parsed = subscription_url("https://alice@corp.example:p@ss@sub.example.test/api/sub?flag=1")
+            .expect("bare @ in userinfo should parse");
+        assert_eq!(parsed.host_str(), Some("sub.example.test"));
+        assert_eq!(parsed.username(), "alice%40corp.example");
+        assert_eq!(parsed.password(), Some("p%40ss"));
+        assert_eq!(parsed.path(), "/api/sub");
+    }
+
+    #[test]
+    fn subscription_title_parses_rfc5987_with_lang_and_fallback() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename*=UTF-8'zh-CN'%E6%B5%8B%E8%AF%95%E8%AE%A2%E9%98%85.yaml; filename=\"fallback.yaml\""),
+        );
+        assert_eq!(subscription_title(&headers).as_deref(), Some("测试订阅"));
+
+        // Invalid filename* charset falls back cleanly to filename instead of returning None.
+        let mut headers_fallback = HeaderMap::new();
+        headers_fallback.insert(
+            CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment; filename*=BROKEN'en'bad; filename=\"airport-profile.yml\""),
+        );
+        assert_eq!(
+            subscription_title(&headers_fallback).as_deref(),
+            Some("airport-profile")
+        );
+    }
+
+    #[test]
+    fn subscription_usage_parses_decimal_and_scientific_values() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "subscription-userinfo",
+            HeaderValue::from_static("upload=1.5e6; download=2048.75; total=107374182400.0; expire=1759999999.0"),
+        );
+        let usage = subscription_usage(&headers).expect("decimal userinfo should parse");
+        assert_eq!(usage.upload, 1_500_000);
+        assert_eq!(usage.download, 2048);
+        assert_eq!(usage.total, 107_374_182_400);
+        assert_eq!(usage.expire_at, Some(1_759_999_999_000));
+    }
+
+    #[test]
+    fn source_deserializes_without_local_file_path_for_backward_compat() {
+        let legacy_json = serde_json::json!({
+            "id": "src-legacy",
+            "name": "Legacy",
+            "kind": "manual",
+            "url": null,
+            "catalog": { "nodes": [], "groups": [] },
+            "updated_at": 1700000000000_i64,
+            "last_attempt_at": null,
+            "auto_update": false,
+            "error": null,
+            "revision": "rev-1"
+        });
+        let parsed: Source = serde_json::from_value(legacy_json).expect("legacy source");
+        assert!(parsed.local_file_path.is_none());
+    }
+
+    struct TestDataDir {
+        root: tempfile::TempDir,
+        previous: [Option<std::ffi::OsString>; 2],
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl TestDataDir {
+        fn new() -> Self {
+            let lock = account::TEST_DATA_DIR_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let root = tempfile::tempdir().expect("tempdir");
+            let keys = ["COCKPIT_TOOLS_TEST_DATA_DIR", "COCKPIT_TOOLS_DATA_DIR"];
+            let previous = keys.map(std::env::var_os);
+            for key in keys {
+                std::env::set_var(key, root.path());
+            }
+            Self {
+                root,
+                previous,
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for TestDataDir {
+        fn drop(&mut self) {
+            for (key, old) in ["COCKPIT_TOOLS_TEST_DATA_DIR", "COCKPIT_TOOLS_DATA_DIR"]
+                .into_iter()
+                .zip(&self.previous)
+            {
+                match old {
+                    Some(old) => std::env::set_var(key, old),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn local_file_preview_import_gzip_and_reload_from_disk() {
+        let fixture = TestDataDir::new();
+        let file_path = fixture.root.path().join("my-nodes.txt");
+
+        // Write plain links with one invalid line (no Mihomo binary needed!).
+        let initial_content = concat!(
+            "socks5://user:pass@127.0.0.1:1080#Node-Alpha\n",
+            "not-a-valid-proxy-line-at-all\n",
+            "http://127.0.0.1:8080#Node-Beta\n"
+        );
+        fs::write(&file_path, initial_content).expect("write initial file");
+
+        let preview = preview_local_file(file_path.to_string_lossy().into_owned())
+            .await
+            .expect("preview file");
+        assert!(!preview.native_profile);
+        assert_eq!(preview.suggested_name.as_deref(), Some("my-nodes"));
+        assert_eq!(preview.valid, 2);
+        assert_eq!(preview.invalid, 1);
+        assert_eq!(preview.skipped_count, 1);
+
+        // Import with persist_path=true and skip_invalid=true (succeeds without Mihomo).
+        let imported = import_local_file(ImportFileRequest {
+            name: None,
+            path: file_path.to_string_lossy().into_owned(),
+            persist_path: true,
+            resource_directory: None,
+            skip_invalid: true,
+            update_id: None,
+            request_id: None,
+            rules_name: None,
+        })
+        .await
+        .expect("import local file");
+
+        assert_eq!(imported.sources.len(), 1);
+        assert_eq!(imported.skipped_count, 1);
+        let source = &imported.sources[0];
+        assert_eq!(source.name, "my-nodes");
+        assert_eq!(source.nodes.len(), 2);
+        assert!(source.local_file_path.is_some());
+        let source_id = source.id.clone();
+
+        // Update the local file on disk (even gzipped!) and verify Refresh reloads it!
+        let updated_content = concat!(
+            "socks5://user:pass@127.0.0.1:1080#Node-Alpha\n",
+            "http://127.0.0.1:8080#Node-Beta\n",
+            "http://127.0.0.1:8081#Node-Gamma\n"
+        );
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder
+            .write_all(updated_content.as_bytes())
+            .expect("gzip write");
+        let gzipped = encoder.finish().expect("gzip finish");
+        fs::write(&file_path, gzipped).expect("write gzipped update");
+
+        let refreshed =
+            refresh_with_directory(uuid::Uuid::new_v4().to_string(), source_id, None)
+                .await
+                .expect("refresh local file from disk");
+        assert_eq!(refreshed.sources.len(), 1);
+        assert_eq!(refreshed.sources[0].nodes.len(), 3);
+        let stored_path = refreshed.sources[0].local_file_path.as_deref().unwrap();
+        assert!(
+            !stored_path.starts_with(r"\\?\"),
+            "persisted local_file_path must strip Windows verbatim prefix: {stored_path}"
+        );
+    }
+
+    #[test]
+    fn normalize_display_path_strips_windows_verbatim_prefixes() {
+        assert_eq!(
+            normalize_display_path_str(r"\\?\E:\Downloads\config.yaml"),
+            r"E:\Downloads\config.yaml"
+        );
+        assert_eq!(
+            normalize_display_path_str(r"\\?\UNC\fileserver\share\config.yaml"),
+            r"\\fileserver\share\config.yaml"
+        );
+        assert_eq!(
+            normalize_display_path_str("/home/user/config.yaml"),
+            "/home/user/config.yaml"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_auto_update_honors_disabled_state_in_view_and_due_sources() {
+        let _fixture = TestDataDir::new();
+        let source_id = uuid::Uuid::new_v4().to_string();
+        let seed_id = source_id.clone();
+        mutate(&path().unwrap(), |store| {
+            store.sources.push(Source {
+                id: seed_id,
+                name: "Sub".into(),
+                kind: "subscription".into(),
+                url: Some("https://sub.example.test/profile".into()),
+                catalog: ParsedCatalog {
+                    native: None,
+                    nodes: vec![],
+                    groups: vec![],
+                },
+                updated_at: 1,
+                last_attempt_at: None,
+                auto_update: true,
+                error: None,
+                revision: "rev-1".into(),
+                network: Default::default(),
+                default: None,
+                default_invalidated: false,
+                strategy_members: None,
+                usage: None,
+                parser_version: PARSER_VERSION,
+                local_file_path: None,
+            });
+            Ok(())
+        })
+        .expect("seed subscription");
+
+        let now = 1 + REFRESH_INTERVAL_MS + 1000;
+        assert_eq!(due_sources(&read(&path().unwrap()).unwrap().sources, now), vec![source_id.clone()]);
+
+        let disabled = set_auto_update(source_id.clone(), false)
+            .await
+            .expect("disable auto_update");
+        assert!(!disabled.sources[0].auto_update);
+        assert!(due_sources(&read(&path().unwrap()).unwrap().sources, now).is_empty());
+
+        let reenabled = set_auto_update(source_id.clone(), true)
+            .await
+            .expect("enable auto_update");
+        assert!(reenabled.sources[0].auto_update);
+        assert_eq!(due_sources(&read(&path().unwrap()).unwrap().sources, now), vec![source_id]);
     }
 }

@@ -7,9 +7,9 @@ use std::{
     process::Stdio,
     sync::{
         atomic::{AtomicBool, AtomicU8, Ordering},
-        Arc, LazyLock, Mutex, Weak,
+        Arc, LazyLock, Mutex, OnceLock, Weak,
     },
-    time::Duration,
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -23,7 +23,9 @@ mod native;
 #[path = "codex_proxy_engine_process.rs"]
 mod process;
 use super::codex_proxy_subscription_parser::native as native_profile;
-pub(crate) use delay::validate_delay_url;
+pub(crate) use delay::{
+    build_delay_client, query_delay_pooled, validate_delay_url, DelayOutcome,
+};
 pub(crate) use native::{native_request, start_native_inspection};
 
 pub const ENGINE_VERSION: &str = "1.19.33";
@@ -31,6 +33,31 @@ const START_TIMEOUT: Duration = Duration::from_secs(8);
 static CHILDREN: LazyLock<Mutex<HashMap<uuid::Uuid, Weak<Mutex<Child>>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
+static VERIFY_VERSION_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64)>>> = OnceLock::new();
+
+fn version_cache() -> &'static Mutex<HashMap<PathBuf, (u128, u64)>> {
+    VERIFY_VERSION_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn binary_version_stamp(binary: &Path) -> Option<(u128, u64)> {
+    let meta = std::fs::metadata(binary).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime_nanos = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((mtime_nanos, meta.len()))
+}
+
+pub(crate) fn invalidate_version_cache() {
+    if let Ok(mut cache) = version_cache().lock() {
+        cache.clear();
+    }
+}
 
 /// Isolate Mihomo's non-configuration working files from other clients and
 /// accounts. Proxy secrets are sent only through stdin.
@@ -45,6 +72,7 @@ impl RuntimeDirectory {
             tokio::task::spawn_blocking(|| {
                 let path =
                     std::env::temp_dir().join(format!("cockpit-mihomo-{}", uuid::Uuid::new_v4()));
+                #[allow(unused_mut)]
                 let mut builder = std::fs::DirBuilder::new();
                 #[cfg(unix)]
                 {
@@ -451,6 +479,10 @@ impl NodeTunnel {
         }
     }
 
+    pub(crate) fn request_kill_sync(&self) {
+        request_child_stop(&self.child, self.id);
+    }
+
     pub async fn stop(self) -> Result<(), String> {
         super::logger::log_info(&format!(
             "[ProxyEngine] stop_requested: tunnel_id={}, reason=explicit_stop",
@@ -665,6 +697,47 @@ pub(crate) async fn verify_version_with_timeout(
     binary: &Path,
     timeout: Duration,
 ) -> Result<(), String> {
+    verify_version_cached_with(binary, || spawn_verify_version(binary, timeout)).await
+}
+
+async fn verify_version_cached_with<F, Fut>(
+    binary: &Path,
+    probe: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let stamp_path = binary.to_path_buf();
+    let stamp = tokio::task::spawn_blocking(move || binary_version_stamp(&stamp_path))
+        .await
+        .ok()
+        .flatten();
+    if let Some(stamp) = stamp {
+        if let Ok(cache) = version_cache().lock() {
+            if cache.get(binary) == Some(&stamp) {
+                return Ok(());
+            }
+        }
+    }
+    let result = probe().await;
+    match (&result, stamp) {
+        (Ok(()), Some(stamp)) => {
+            if let Ok(mut cache) = version_cache().lock() {
+                cache.insert(binary.to_path_buf(), stamp);
+            }
+        }
+        (Err(_), _) => {
+            if let Ok(mut cache) = version_cache().lock() {
+                cache.remove(binary);
+            }
+        }
+        _ => {}
+    }
+    result
+}
+
+async fn spawn_verify_version(binary: &Path, timeout: Duration) -> Result<(), String> {
     let output = tokio::time::timeout(timeout, async {
         let mut command = command(binary);
         command
@@ -720,12 +793,15 @@ fn configuration(
     port: u16,
     username: &str,
     password: &str,
+    network: &super::codex_proxy_network::NetworkOptions,
 ) -> Result<Value, String> {
     if let Some((profile, target, _)) = native_profile::from_outbound(&outbound)? {
-        return native_profile::configuration(&profile, &target, port, username, password);
+        return native_profile::configuration_with_network(
+            &profile, &target, port, username, password, network,
+        );
     }
     let (proxies, groups) = super::codex_proxy_catalog_binding::runtime_parts(outbound)?;
-    Ok(json!({
+    let mut config = json!({
         "mixed-port": port, "bind-address": "127.0.0.1", "allow-lan": false,
         "authentication": [format!("{username}:{password}")], "skip-auth-prefixes": [],
         "mode": "rule", "log-level": "warning", "ipv6": true,
@@ -735,7 +811,11 @@ fn configuration(
         "dns": {"enable": false},
         "proxies": proxies, "proxy-groups": groups,
         "rules": ["MATCH,account-node"]
-    }))
+    });
+    if let Some(map) = config.as_object_mut() {
+        network.apply_to_mihomo_config(map, false);
+    }
+    Ok(config)
 }
 
 async fn start_resource(
@@ -771,11 +851,18 @@ pub async fn start(input: &str) -> Result<NodeTunnel, String> {
         })
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| {
-            format!(
-                "{}:{}",
-                outbound["server"].as_str().unwrap_or_default(),
-                outbound["server_port"]
-            )
+            let ep = if outbound["type"] == "mihomo" {
+                &outbound["proxy"]
+            } else {
+                &outbound
+            };
+            let port = ep
+                .get("port")
+                .or_else(|| ep.get("server_port"))
+                .and_then(Value::as_u64)
+                .map(|p| p.to_string())
+                .unwrap_or_default();
+            format!("{}:{}", ep["server"].as_str().unwrap_or_default(), port)
         });
     let binary = engine_path_async().await?;
     start_with_binary_named(
@@ -985,7 +1072,7 @@ async fn start_inner(
         .port();
     let username = uuid::Uuid::new_v4().simple().to_string();
     let password = uuid::Uuid::new_v4().simple().to_string();
-    let mut config = configuration(outbound, port, &username, &password)?;
+    let mut config = configuration(outbound, port, &username, &password, &network)?;
     network.apply(&mut config)?;
     if unified_delay {
         config["unified-delay"] = json!(true);
@@ -1213,5 +1300,303 @@ async fn start_inner(
             }
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+}
+
+/// Configuration payload for launching a controller-only latency engine without ingress ports.
+pub(crate) struct ControllerEngineSpec {
+    pub config_bytes: Vec<u8>,
+    pub readiness_providers: Option<Value>,
+    pub native_restore_profile: Option<native_profile::NativeProfile>,
+    pub safe_paths: Option<String>,
+}
+
+/// Start one lightweight controller-only Mihomo instance (registered in `CHILDREN` + Windows Job Object)
+/// for pooled single/batch latency checks. No mixed/socks/http ingress port is opened.
+pub(crate) async fn start_controller_engine<F>(
+    startup_timeout: Duration,
+    build_spec: F,
+) -> Result<NodeTunnel, String>
+where
+    F: FnOnce(&str, &str) -> Result<ControllerEngineSpec, String>,
+{
+    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        return Err("PROXY_ENGINE_STOPPED".into());
+    }
+    let binary = engine_path_async().await?;
+    let lease_binary = binary.clone();
+    let engine_lease = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || {
+            super::codex_proxy_engine_install::lease_managed(&lease_binary)
+        }),
+    )
+    .await
+    .map_err(|_| "PROXY_ENGINE_TIMEOUT")?
+    .map_err(|_| "PROXY_ENGINE_START_FAILED")?
+    .map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+    super::codex_proxy_engine_install::verify_managed(&binary).await?;
+    verify_version(&binary).await?;
+
+    let controller_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+    let address = controller_listener
+        .local_addr()
+        .map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+    let secret = uuid::Uuid::new_v4().simple().to_string();
+    let spec = build_spec(&address.to_string(), &secret)?;
+    drop(controller_listener);
+
+    let runtime_dir = Arc::new(RuntimeDirectory::create().await?);
+    if let Some(profile) = &spec.native_restore_profile {
+        native_profile::restore_proxy_providers_only(profile, runtime_dir.clone()).await?;
+    }
+
+    let provider_progress = spec.readiness_providers.as_ref().map(|cfg| {
+        Arc::new(super::codex_proxy_engine_errors::ProviderProgress::new(cfg))
+    });
+
+    let mut command = runtime_command(&binary, &runtime_dir.0);
+    if let Some(safe_paths) = spec.safe_paths.as_deref().filter(|s| !s.is_empty()) {
+        command.env("SAFE_PATHS", safe_paths);
+    }
+    let (mut child, process_lifetime) = process::spawn(&mut command).map_err(|error| {
+        super::logger::log_warn(&format!(
+            "[ProxyEngine] latency controller spawn failed (kind={:?}, os_code={:?})",
+            error.kind(),
+            error.raw_os_error()
+        ));
+        "PROXY_ENGINE_START_FAILED"
+    })?;
+    let mut stdin = child.stdin.take().ok_or("PROXY_ENGINE_START_FAILED")?;
+    let error = Arc::new(AtomicU8::new(0));
+    let mut error_readers = Vec::new();
+    let id = uuid::Uuid::new_v4();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    super::logger::log_info(&format!(
+        "[ProxyEngine] latency_engine_started: tunnel_id={id}, pid={:?}, controller={address}",
+        child.id()
+    ));
+    let child = Arc::new(Mutex::new(child));
+    if let Some(stdout) = stdout {
+        error_readers.push(super::codex_proxy_engine_errors::read_with_providers(
+            stdout,
+            error.clone(),
+            id,
+            "stdout",
+            Some(Arc::downgrade(&child)),
+            provider_progress.clone(),
+        ));
+    }
+    if let Some(stderr) = stderr {
+        error_readers.push(super::codex_proxy_engine_errors::read_with_providers(
+            stderr,
+            error.clone(),
+            id,
+            "stderr",
+            Some(Arc::downgrade(&child)),
+            provider_progress.clone(),
+        ));
+    }
+    let endpoint = format!("http://{address}");
+    let tunnel = NodeTunnel {
+        provider_progress,
+        _dependencies: Vec::new(),
+        error,
+        error_readers,
+        child,
+        _process_lifetime: process_lifetime,
+        id,
+        _engine_lease: engine_lease,
+        _runtime_dir: runtime_dir,
+        controller: EngineController {
+            entry: String::new(),
+            proxy_url: String::new(),
+            endpoint: endpoint.clone(),
+            secret: secret.clone(),
+            tunnel_id: id,
+        },
+        selection: None,
+        proxy_url: String::new(),
+    };
+    {
+        let mut children = CHILDREN.lock().map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            return Err("PROXY_ENGINE_STOPPED".into());
+        }
+        children.insert(tunnel.id, Arc::downgrade(&tunnel.child));
+    }
+    stdin
+        .write_all(&spec.config_bytes)
+        .await
+        .map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+    stdin
+        .shutdown()
+        .await
+        .map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+    drop(stdin);
+
+    let readiness_client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_millis(500))
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|_| "PROXY_ENGINE_START_FAILED")?;
+
+    tokio::time::timeout(startup_timeout, async {
+        loop {
+            if !tunnel.is_running() {
+                let _ = tokio::time::timeout(Duration::from_millis(100), async {
+                    while tunnel
+                        .error_readers
+                        .iter()
+                        .any(|reader| !reader.is_finished())
+                    {
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await;
+                return Err(tunnel.failure("PROXY_ENGINE_START_FAILED".into()));
+            }
+            if let Ok(resp) = readiness_client
+                .get(format!("{endpoint}/version"))
+                .bearer_auth(&secret)
+                .send()
+                .await
+            {
+                if resp.status().is_success() && tunnel.is_running() {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        if let Some(providers_cfg) = &spec.readiness_providers {
+            wait_latency_proxy_providers(&tunnel, providers_cfg).await?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|_| "PROXY_ENGINE_TIMEOUT".to_string())??;
+
+    Ok(tunnel)
+}
+
+async fn wait_latency_proxy_providers(
+    tunnel: &NodeTunnel,
+    config: &Value,
+) -> Result<(), String> {
+    let Some(providers) = config.get("proxy-providers").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    if providers.is_empty() {
+        return Ok(());
+    }
+    let has_inline_proxies = config
+        .get("proxies")
+        .and_then(Value::as_array)
+        .is_some_and(|list| !list.is_empty());
+    let started = Instant::now();
+    let controller = tunnel.controller();
+    loop {
+        if !tunnel.is_running() {
+            return Err(tunnel.failure("PROXY_ENGINE_START_FAILED".into()));
+        }
+        if let Ok(response) = native_request(&controller, "providers/proxies", None).await {
+            let mut loaded = 0usize;
+            let mut failed = 0usize;
+            let mut pending = 0usize;
+            for name in providers.keys() {
+                let entry = &response["providers"][name];
+                let ready = entry["proxies"]
+                    .as_array()
+                    .is_some_and(|nodes| !nodes.is_empty())
+                    || entry["updatedAt"]
+                        .as_str()
+                        .is_some_and(|t| !t.is_empty() && !t.starts_with("0001-"));
+                if ready {
+                    loaded += 1;
+                } else if tunnel.native_provider_failed("proxy", name) {
+                    failed += 1;
+                } else {
+                    pending += 1;
+                }
+            }
+            if pending == 0 {
+                if loaded > 0 || has_inline_proxies {
+                    return Ok(());
+                }
+                return Err("CATALOG_DOWNLOAD".into());
+            }
+            if started.elapsed() >= Duration::from_secs(12) && (loaded > 0 || has_inline_proxies) {
+                super::logger::log_warn(&format!(
+                    "[ProxyEngine] latency_providers_partial: loaded={loaded}, failed={failed}, pending={pending}"
+                ));
+                return Ok(());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+}
+
+#[cfg(test)]
+mod version_cache_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn verify_version_caches_by_file_stamp_and_invalidates_on_change() {
+        invalidate_version_cache();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let binary = temp.path().join("fake-mihomo.bin");
+        std::fs::write(&binary, b"v1-binary-bytes").expect("write v1");
+
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let run = |fail: bool| {
+            let calls = probe_calls.clone();
+            move || async move {
+                calls.fetch_add(1, Ordering::Relaxed);
+                if fail {
+                    Err("PROXY_ENGINE_VERSION".to_string())
+                } else {
+                    Ok(())
+                }
+            }
+        };
+
+        // Failure must not be cached.
+        let err = verify_version_cached_with(&binary, run(true))
+            .await
+            .expect_err("failing probe should error");
+        assert_eq!(err, "PROXY_ENGINE_VERSION");
+        assert_eq!(probe_calls.load(Ordering::Relaxed), 1);
+
+        // First success populates cache.
+        verify_version_cached_with(&binary, run(false))
+            .await
+            .expect("first success");
+        assert_eq!(probe_calls.load(Ordering::Relaxed), 2);
+
+        // Second check hits cache without spawning.
+        verify_version_cached_with(&binary, run(false))
+            .await
+            .expect("cached success");
+        assert_eq!(probe_calls.load(Ordering::Relaxed), 2);
+
+        // Changing file length invalidates cache automatically.
+        std::fs::write(&binary, b"v2-binary-bytes-longer").expect("write v2");
+        verify_version_cached_with(&binary, run(false))
+            .await
+            .expect("re-verified after mutation");
+        assert_eq!(probe_calls.load(Ordering::Relaxed), 3);
+
+        // Explicit invalidation forces re-probe.
+        invalidate_version_cache();
+        verify_version_cached_with(&binary, run(false))
+            .await
+            .expect("re-verified after explicit invalidation");
+        assert_eq!(probe_calls.load(Ordering::Relaxed), 4);
     }
 }

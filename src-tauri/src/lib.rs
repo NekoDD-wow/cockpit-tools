@@ -1345,6 +1345,12 @@ pub fn run() {
             commands::codex_proxy_catalog::codex_proxy_catalog_reorder,
             commands::codex_proxy_catalog::codex_proxy_catalog_import,
             commands::codex_proxy_catalog::codex_proxy_catalog_preview,
+            commands::codex_proxy_catalog::codex_proxy_catalog_preview_file,
+            commands::codex_proxy_catalog::codex_proxy_catalog_import_file,
+            commands::codex_proxy_catalog::codex_proxy_catalog_batch_latency,
+            commands::codex_proxy_catalog::codex_proxy_catalog_batch_latency_cancel,
+            commands::codex_proxy_catalog::codex_proxy_tun_diagnostics,
+            commands::codex_proxy_catalog::codex_proxy_tun_bypass_set,
             commands::codex_proxy_catalog::codex_proxy_catalog_network,
             commands::codex_proxy_catalog::codex_proxy_catalog_insecure,
             commands::codex_proxy_catalog::codex_proxy_catalog_group_insecure,
@@ -2145,6 +2151,7 @@ pub fn run() {
                     modules::codex_app_injection::stop_all();
                     modules::t3code_app_injection::stop_all();
                     modules::antigravity_composer_status::stop_all();
+                    modules::codex_proxy_latency_pool::shutdown_all();
                     modules::codex_proxy_engine::shutdown_all();
                     let app_to_exit = app_handle.clone();
                     tauri::async_runtime::spawn(async move {
@@ -2174,6 +2181,7 @@ pub fn run() {
                 modules::codex_app_injection::stop_all();
                 modules::t3code_app_injection::stop_all();
                 modules::antigravity_composer_status::stop_all();
+                modules::codex_proxy_latency_pool::shutdown_all();
                 modules::codex_proxy_engine::shutdown_all();
                 tauri::async_runtime::spawn(async {
                     modules::codex_local_access::shutdown_local_access_gateway_for_app_exit().await;
