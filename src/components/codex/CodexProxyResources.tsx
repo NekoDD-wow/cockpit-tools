@@ -25,7 +25,7 @@ import { strategyCandidates, strategyKindKey, strategyKindOf } from '../../servi
 import { formatProxyBytes, formatProxyDateTime } from '../../utils/codexProxyFormat';
 import type { CodexProxyProbeResult } from '../../services/codexAccountProxyService';
 import { cancelProxyCatalog, catalogErrorKey, clearProxyCatalogDefault, getProxyCatalog, importProxyCatalog, probeProxyCatalog,
-  setProxyCatalogDefault, setProxyCatalogNetwork, refreshProxyCatalog, removeProxyCatalog, reorderProxyCatalog, renameProxySource, getProxyCatalogDependencies,
+  setProxyCatalogAutoUpdate, setProxyCatalogDefault, setProxyCatalogNetwork, refreshProxyCatalog, removeProxyCatalog, reorderProxyCatalog, renameProxySource, getProxyCatalogDependencies,
   type ProxyCatalog, type ProxyCatalogSource, type ProxyCatalogDependencies, type ProxyCatalogNetwork, type ProxyCatalogSelections } from '../../services/codexProxyCatalogService';
 import '../../styles/pages/codex-proxy-resources.css';
 
@@ -263,10 +263,28 @@ export function CodexProxyResources({ onAssign, onBindingsChanged }: {
     }
   };
   const submit = (draft: ProxySourceDraft) => void run('import', async (id) => {
-    const next = await importProxyCatalog(id, draft.name, draft.input, draft.kind, draft.options);
+    let next = await importProxyCatalog(id, draft.name, draft.input, draft.kind, draft.options);
     if (!mounted.current) return;
     const added = next.sources.find((entry) => !catalog.sources.some((old) => old.id === entry.id));
-    apply(next); if (added) { setSourceId(added.id); setExpanded(true); setItemId(added.nodes.length === 1 && !added.groups.length ? added.nodes[0].id : ''); setGroupId(''); setSelectedChoices({}); } setQuery(''); setAdding(false);
+    if (draft.kind === 'subscription' && draft.options.autoUpdate === false && added) {
+      try {
+        next = await setProxyCatalogAutoUpdate(added.id, false);
+      } catch {
+        // Keep the imported catalog even if updating auto-refresh fails.
+      }
+      if (!mounted.current) return;
+    }
+    const finalAdded = added ? next.sources.find((entry) => entry.id === added.id) ?? added : undefined;
+    apply(next);
+    if (finalAdded) {
+      setSourceId(finalAdded.id);
+      setExpanded(true);
+      setItemId(finalAdded.nodes.length === 1 && !finalAdded.groups.length ? finalAdded.nodes[0].id : '');
+      setGroupId('');
+      setSelectedChoices({});
+    }
+    setQuery('');
+    setAdding(false);
   }, true);
 
   const assign = (entry: ProxyCatalogSource) => {
@@ -354,8 +372,8 @@ export function CodexProxyResources({ onAssign, onBindingsChanged }: {
                   <button type="button" className="btn btn-secondary" disabled={orderDisabled || index === visibleSources.length - 1} onClick={() => ordering.moveBy(entry.id, 1)}><ArrowDown size={14} />{t('codex.more.moveDown')}</button>
                   {strategy ? <button type="button" className="btn btn-secondary" onClick={() => openStrategy(entry.id)}><Pencil size={14} />{t('codex.proxy.catalog.strategyEdit')}</button>
                     : <button type="button" className="btn btn-secondary" onClick={() => editSource(entry)}><Pencil size={14} />{t('codex.proxy.catalog.rename')}</button>}
-                  {(entry.kind === 'subscription' || entry.nativeProfile) && <button type="button" className="btn btn-secondary" onClick={() => { setMenuId(''); void run('refresh', async (id) => { const next = await refreshProxyCatalog(id, entry.id); if (mounted.current) { apply(next); setResult(null); } }, true); }}><RefreshCw size={14} />{t('common.refresh')}</button>}
-                  {(entry.kind === 'subscription' || entry.nativeProfile) && <button type="button" className="btn btn-secondary" onClick={() => { setMenuId(''); void run('refresh', async (id) => {
+                  {(entry.kind === 'subscription' || entry.nativeProfile || Boolean(entry.localFilePath)) && <button type="button" className="btn btn-secondary" onClick={() => { setMenuId(''); void run('refresh', async (id) => { const next = await refreshProxyCatalog(id, entry.id); if (mounted.current) { apply(next); setResult(null); } }, true); }}><RefreshCw size={14} />{t('common.refresh')}</button>}
+                  {(entry.kind === 'subscription' || entry.nativeProfile || Boolean(entry.localFilePath)) && <button type="button" className="btn btn-secondary" onClick={() => { setMenuId(''); void run('refresh', async (id) => {
                     const directory = await chooseDirectory({ directory: true, multiple: false });
                     if (typeof directory !== 'string' || !mounted.current) return;
                     const next = await refreshProxyCatalog(id, entry.id, directory);

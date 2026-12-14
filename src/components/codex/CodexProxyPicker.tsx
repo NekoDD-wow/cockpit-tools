@@ -7,14 +7,14 @@ import type { CodexProxyRuntimeStatus } from '../../services/codexAccountProxySe
 import { defaultProxySelections, proxySelectionGroup } from '../../utils/codexProxySelection';
 import { proxyPickerPrimarySelector, proxyPickerTarget } from '../../utils/codexProxyPickerModel';
 import { proxyRuntimeLabelKey, proxyRuntimeRows } from '../../utils/codexProxyPreview';
-import type { useProxyLatency } from './useProxyLatency';
+import type { ProxyLatencyLike } from './useProxyLatency';
 import { CodexProxySelect } from './CodexProxySelect';
 import { CodexProxyLatencyBadge } from './CodexProxyLatencyBadge';
 import { CodexProxySelectionIssues } from './CodexProxySelectionIssues';
 import { ModalErrorMessage } from '../ModalErrorMessage';
 
 export function CodexProxyPicker({ source, itemId, selectedGroupId, selections: requestedSelections, busy, latency, choose, chooseMember, onCatalogChange, onPendingChange, runtimeStatus }: {
-  source: ProxyCatalogSource; itemId: string; selectedGroupId?: string; selections: ProxyCatalogSelections; busy: boolean; latency: ReturnType<typeof useProxyLatency>;
+  source: ProxyCatalogSource; itemId: string; selectedGroupId?: string; selections: ProxyCatalogSelections; busy: boolean; latency: ProxyLatencyLike;
   choose: (id: string, groupId: string) => void; chooseMember: (groupId: string, memberName: string) => void;
   onCatalogChange?: (catalog: ProxyCatalog) => void;
   onPendingChange?: (pending: boolean) => void;

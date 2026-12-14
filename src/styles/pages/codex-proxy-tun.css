@@ -1,0 +1,377 @@
+/* Live FlClash / Windows TUN coexistence banner & per-source TUN controls.
+ * Strictly built on src/styles/base.css semantic custom properties for light, dark, and color-pack themes.
+ */
+
+.proxy-tun-banner {
+  display: grid;
+  gap: 0;
+  margin-bottom: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.proxy-tun-banner.is-isolated {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg-card));
+}
+
+.proxy-tun-banner.is-chain {
+  border-color: color-mix(in srgb, var(--warning) 48%, var(--border));
+  background: color-mix(in srgb, var(--warning) 8%, var(--bg-card));
+}
+
+.proxy-tun-banner.is-quiet {
+  border-color: var(--border);
+  background: var(--bg-card);
+}
+
+.proxy-tun-banner.is-compact {
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+}
+
+.proxy-tun-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  min-width: 0;
+}
+
+.proxy-tun-banner.is-compact .proxy-tun-banner-head {
+  padding: 8px 12px;
+}
+
+.proxy-tun-banner-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.proxy-tun-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+}
+
+.proxy-tun-banner.is-isolated .proxy-tun-status-pill {
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-surface));
+  color: var(--text-teal);
+}
+
+.proxy-tun-banner.is-chain .proxy-tun-status-pill {
+  border-color: color-mix(in srgb, var(--warning) 44%, transparent);
+  background: color-mix(in srgb, var(--warning) 18%, var(--bg-surface));
+  color: var(--text-caution);
+}
+
+.proxy-tun-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.proxy-tun-banner.is-isolated .proxy-tun-status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 22%, transparent);
+}
+
+.proxy-tun-banner.is-chain .proxy-tun-status-dot {
+  background: var(--warning);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 24%, transparent);
+}
+
+.proxy-tun-banner-text {
+  margin: 0;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.proxy-tun-banner.is-quiet .proxy-tun-banner-text {
+  color: var(--text-secondary);
+}
+
+.proxy-tun-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.proxy-tun-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.proxy-tun-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+
+.proxy-tun-icon-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.proxy-tun-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.proxy-tun-chevron {
+  transition: transform 0.16s ease;
+}
+
+.proxy-tun-banner.is-expanded .proxy-tun-chevron {
+  transform: rotate(180deg);
+}
+
+.proxy-tun-banner-body {
+  display: grid;
+  gap: 12px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border-light);
+  background: color-mix(in srgb, var(--bg-surface) 72%, transparent);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
+}
+
+.proxy-tun-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.proxy-tun-meta-item {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+}
+
+.proxy-tun-meta-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.proxy-tun-meta-value {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.proxy-tun-meta-sub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.proxy-tun-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.proxy-tun-mode-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-tertiary);
+  max-width: 100%;
+}
+
+.proxy-tun-mode-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.proxy-tun-mode-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.proxy-tun-mode-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--primary);
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  box-shadow: var(--shadow-xs);
+}
+
+.proxy-tun-mode-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.proxy-tun-mode-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.proxy-tun-rules-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.proxy-tun-rules-preview {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-sm);
+  background: var(--code-bg);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.proxy-tun-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 5px 11px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+
+.proxy-tun-copy-btn:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--bg-hover);
+}
+
+.proxy-tun-copy-btn.is-copied {
+  border-color: color-mix(in srgb, var(--success) 48%, var(--border));
+  background: color-mix(in srgb, var(--success) 12%, var(--bg-surface));
+  color: var(--text-positive);
+}
+
+.proxy-tun-copy-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.proxy-tun-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.proxy-tun-error {
+  margin: 0 14px 12px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--danger) 38%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--danger) 8%, var(--bg-surface));
+  color: var(--text-negative);
+  font-size: 11px;
+}
+
+.proxy-tun-banner.is-compact > .proxy-tun-error {
+  margin: 0 12px 10px;
+}
+
+/* Per-source TUN mode row inside CodexProxyResourceNetwork */
+.codex-resource-network-tun {
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.codex-resource-network-tun-label {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-primary);
+}
+
+@media (max-width: 640px) {
+  .proxy-tun-banner-head {
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .proxy-tun-banner-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proxy-tun-banner,
+  .proxy-tun-chevron,
+  .proxy-tun-icon-btn,
+  .proxy-tun-mode-btn,
+  .proxy-tun-copy-btn {
+    transition: none;
+  }
+}

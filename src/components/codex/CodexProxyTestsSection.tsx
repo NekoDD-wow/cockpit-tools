@@ -7,6 +7,7 @@ import { cancelProxyCatalog, catalogErrorKey, probeProxyCatalog } from '../../se
 import type { CodexProxyProbeResult } from '../../services/codexAccountProxyService';
 import { defaultProxySelections } from '../../utils/codexProxySelection';
 import { formatProxyDateTime } from '../../utils/codexProxyFormat';
+import { safeRandomUuid } from '../../utils/codexProxyLatency';
 import '../../styles/pages/codex-proxy-resources-page.css';
 
 interface ProbeState {
@@ -58,7 +59,7 @@ export function CodexProxyTestsSection() {
   const run = async (sourceId: string, itemId: string, selections: Record<string, string>) => {
     const key = `${sourceId}:${itemId}`;
     if (probes[key]?.running) return;
-    const requestId = `${itemId}-${Date.now().toString(36)}`;
+    const requestId = safeRandomUuid();
     requests.current[key] = requestId;
     setProbes((old) => ({ ...old, [key]: { running: true } }));
     try {

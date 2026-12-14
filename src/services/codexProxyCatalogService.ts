@@ -3,18 +3,96 @@ import type { CodexAccount } from '../types/codex';
 import type { CodexProxyProbeResult } from './codexAccountProxyService';
 import { proxyEnginePrerequisiteKey, withProxyEnginePrerequisite } from '../utils/codexProxyEnginePrerequisite';
 
+export type ProxyTunBypassMode = 'auto' | 'physical_nic' | 'follow_system';
+export type ProxyNodeLatencyStatus = 'idle' | 'queued' | 'testing' | 'ok' | 'timeout' | 'failed' | 'unsupported';
+
+export interface ProxyPhysicalNicInfo {
+  name: string;
+  description: string;
+  ifIndex: number;
+  gateway: string | null;
+}
+
+export interface ProxyTunDiagnostics {
+  tunDetected: boolean;
+  tunAdapters: string[];
+  activePhysicalNic: ProxyPhysicalNicInfo | null;
+  systemProxy: string | null;
+  configuredMode: ProxyTunBypassMode | string;
+  effectiveMode: string;
+  flclashBypassRules: string[];
+}
+
+export interface ProxyLatencyNodeOutcome {
+  nodeId: string;
+  status: ProxyNodeLatencyStatus | 'cancelled' | string;
+  latencyMs?: number | null;
+  error?: string | null;
+  checkedAt?: number | null;
+}
+
+export interface ProxyLatencyProgressEvent {
+  batchId: string;
+  sourceId: string;
+  completed: number;
+  total: number;
+  done: boolean;
+  cancelled: boolean;
+  results: ProxyLatencyNodeOutcome[];
+}
+
+export interface ProxyBatchLatencyRequest {
+  sourceId: string;
+  batchId: string;
+  nodeIds?: string[];
+  groupName?: string;
+  testUrl?: string;
+  timeoutMs?: number;
+  concurrency?: number;
+}
+
+export interface ProxyBatchLatencySummary {
+  batchId: string;
+  sourceId: string;
+  total: number;
+  completed: number;
+  okCount: number;
+  timeoutCount: number;
+  failedCount: number;
+  cancelled: boolean;
+  results: ProxyLatencyNodeOutcome[];
+}
+
+export interface ProxyFileImportRequest {
+  name?: string;
+  path: string;
+  persistPath?: boolean;
+  resourceDirectory?: string;
+  skipInvalid?: boolean;
+  updateId?: string;
+  requestId?: string;
+  rulesName?: string;
+}
+
+export interface ProxyFileImportResult extends ProxyCatalog {
+  warnings?: string[];
+  skippedCount?: number;
+}
+
 export interface ProxyCatalogNode { id: string; name: string; protocol: string; supported: boolean; error: string | null; insecure?: boolean; udp?: boolean | null; server?: string | null; port?: number | null; dialerProxy?: string | null }
 export interface ProxyCatalogIssue { name: string; error: string }
-export interface ProxyCatalogGroup { id: string; name: string; kind: string; members: string[]; supported: boolean; error: string | null; issues?: ProxyCatalogIssue[]; insecureNodeIds?: string[]; testUrl?: string | null; nativeSelection?: string | null }
+export interface ProxyCatalogGroup { id: string; name: string; kind: string; members: string[]; supported: boolean; error: string | null; issues?: ProxyCatalogIssue[]; insecureNodeIds?: string[]; testUrl?: string | null; nativeSelection?: string | null; hidden?: boolean }
 /** A saved default is draft-only prefill: stable ids plus the manual member choices. */
 export interface ProxyCatalogDefault { itemId: string; groupId: string | null; selections: ProxyCatalogSelections }
 /** Strategy sources only: the original source and node each copied member came from. */
 export interface ProxyCatalogStrategyMember { sourceId: string; itemId: string; name: string; sourceName: string }
-export interface ProxyCatalogNetwork { doh: boolean; dnsServers?: string[]; ipv6?: boolean }
+export interface ProxyCatalogNetwork { doh: boolean; dnsServers?: string[]; ipv6?: boolean; tunBypassMode?: ProxyTunBypassMode | null }
+export type ProxyNetworkOptions = ProxyCatalogNetwork;
 export interface ProxyCatalogSource {
   nativeProfile?: boolean;
   network?: ProxyCatalogNetwork;
   ipv6Default?: boolean;
+  localFilePath?: string | null;
   id: string; name: string; kind: 'subscription' | 'manual' | 'strategy'; updatedAt: number; lastAttemptAt: number | null;
   revision: string; autoUpdate: boolean; error: string | null; nodes: ProxyCatalogNode[]; groups: ProxyCatalogGroup[]; needsRefresh?: boolean;
   default: ProxyCatalogDefault | null; defaultInvalidated: boolean;
@@ -35,22 +113,48 @@ export interface ProxyCatalogDependencies {
   clientTargets?: { targetId: string; name: string }[];
   clientTargetCount?: number;
 }
-function timed<T>(pending: Promise<T>, command: string, args?: Record<string, unknown>): Promise<T> {
+function timed<T>(pending: Promise<T>, command: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
-      if (typeof args?.requestId === 'string' && command !== 'codex_proxy_catalog_cancel') {
-        void invoke('codex_proxy_catalog_cancel', { requestId: args.requestId }).catch(() => {});
+      const nestedRequestId =
+        args?.request && typeof args.request === 'object'
+          ? (args.request as { requestId?: unknown }).requestId
+          : undefined;
+      const cancelId =
+        typeof args?.requestId === 'string'
+          ? args.requestId
+          : typeof nestedRequestId === 'string'
+            ? nestedRequestId
+            : null;
+      if (cancelId && command !== 'codex_proxy_catalog_cancel') {
+        void invoke('codex_proxy_catalog_cancel', { requestId: cancelId }).catch(() => {});
       }
       reject(new Error('CATALOG_TIMEOUT'));
-    }, 60_000);
+    }, timeoutMs);
     pending.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
-function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  const request = timed(invoke<T>(command, args), command, args);
+function call<T>(command: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> {
+  const request = timed(invoke<T>(command, args), command, args, timeoutMs);
   // Reads, cancellation and removal remain available without an engine.
-  const guarded = ['codex_proxy_catalog_import', 'codex_proxy_catalog_refresh', 'codex_proxy_catalog_bind', 'codex_proxy_catalog_probe', 'codex_proxy_catalog_latency'];
+  const guarded = ['codex_proxy_catalog_import', 'codex_proxy_catalog_import_file', 'codex_proxy_catalog_refresh', 'codex_proxy_catalog_bind', 'codex_proxy_catalog_probe', 'codex_proxy_catalog_latency', 'codex_proxy_catalog_batch_latency'];
   return guarded.includes(command) ? withProxyEnginePrerequisite(request) : request;
+}
+function normalizeFileImportResult(raw: unknown): ProxyFileImportResult {
+  if (raw && typeof raw === 'object') {
+    const record = raw as Record<string, unknown>;
+    if (Array.isArray(record.sources)) {
+      return record as unknown as ProxyFileImportResult;
+    }
+    if (record.catalog && typeof record.catalog === 'object' && Array.isArray((record.catalog as Record<string, unknown>).sources)) {
+      return {
+        sources: (record.catalog as ProxyCatalog).sources,
+        warnings: Array.isArray(record.warnings) ? (record.warnings as string[]) : undefined,
+        skippedCount: typeof record.skippedCount === 'number' ? record.skippedCount : undefined,
+      };
+    }
+  }
+  return { sources: [] };
 }
 let listing: Promise<ProxyCatalog> | null = null;
 export function getProxyCatalog(): Promise<ProxyCatalog> {
@@ -61,7 +165,48 @@ export function getProxyCatalog(): Promise<ProxyCatalog> {
   return timed(listing, 'codex_proxy_catalog_list');
 }
 export function importProxyCatalog(requestId: string, name: string, input: string, kind: 'subscription' | 'manual', options?: ProxyImportOptions): Promise<ProxyCatalog> {
-  return call('codex_proxy_catalog_import', { requestId, name, input, kind, options });
+  if (options?.localFilePath) {
+    return importProxyCatalogFile({
+      name: name || undefined,
+      path: options.localFilePath,
+      persistPath: options.persistPath ?? true,
+      resourceDirectory: options.resourceDirectory || undefined,
+      skipInvalid: options.skipInvalid,
+      requestId,
+      rulesName: options.rulesName || undefined,
+    });
+  }
+  const cleanOptions = options
+    ? {
+        protocol: options.protocol,
+        format: options.format,
+        skipInvalid: options.skipInvalid,
+        skipDuplicates: options.skipDuplicates,
+        fallbackName: options.fallbackName,
+        ...(options.resourceDirectory !== undefined ? { resourceDirectory: options.resourceDirectory } : {}),
+        ...(options.rulesName !== undefined ? { rulesName: options.rulesName } : {}),
+      }
+    : undefined;
+  return call('codex_proxy_catalog_import', { requestId, name, input, kind, options: cleanOptions }, 90_000);
+}
+export function previewProxyCatalogFile(path: string): Promise<ProxyImportPreview> {
+  return timed(invoke<ProxyImportPreview>('codex_proxy_catalog_preview_file', { path }), 'codex_proxy_catalog_preview_file', { path }, 60_000);
+}
+export async function importProxyCatalogFile(request: ProxyFileImportRequest): Promise<ProxyFileImportResult> {
+  const raw = await call<unknown>('codex_proxy_catalog_import_file', { request }, 90_000);
+  return normalizeFileImportResult(raw);
+}
+export function batchLatencyProxyCatalog(request: ProxyBatchLatencyRequest): Promise<ProxyBatchLatencySummary> {
+  return withProxyEnginePrerequisite(invoke<ProxyBatchLatencySummary>('codex_proxy_catalog_batch_latency', { request }));
+}
+export function cancelBatchLatencyProxyCatalog(batchId: string): Promise<boolean> {
+  return invoke<boolean>('codex_proxy_catalog_batch_latency_cancel', { batchId });
+}
+export function getProxyTunDiagnostics(forceRefresh?: boolean): Promise<ProxyTunDiagnostics> {
+  return timed(invoke<ProxyTunDiagnostics>('codex_proxy_tun_diagnostics', { forceRefresh: Boolean(forceRefresh) }), 'codex_proxy_tun_diagnostics', undefined, 15_000);
+}
+export function setProxyTunBypassMode(mode: ProxyTunBypassMode): Promise<ProxyTunDiagnostics> {
+  return timed(invoke<ProxyTunDiagnostics>('codex_proxy_tun_bypass_set', { mode }), 'codex_proxy_tun_bypass_set', undefined, 15_000);
 }
 export function refreshProxyCatalog(requestId: string, sourceId: string, resourceDirectory?: string): Promise<ProxyCatalog> {
   return call('codex_proxy_catalog_refresh', { requestId, sourceId, ...(resourceDirectory === undefined ? {} : { resourceDirectory }) });
@@ -93,9 +238,47 @@ export function bindProxyCatalog(accountId: string, sourceId: string, itemId: st
 export function probeProxyCatalog(requestId: string, sourceId: string, itemId: string, selections: ProxyCatalogSelections): Promise<CodexProxyProbeResult> {
   return call('codex_proxy_catalog_probe', { requestId, sourceId, itemId, selections });
 }
+function catalogGroupSortRank(group: ProxyCatalogGroup): number {
+  const hidden = Boolean(group.hidden);
+  if (!hidden && group.kind === 'select') return 0;
+  if (!hidden) return 1;
+  if (group.kind === 'select') return 2;
+  return 3;
+}
+
+/** Order Clash groups cleanly: visible `select` groups first, then visible policy groups, then hidden groups. */
+export function catalogVisibleGroups(source: ProxyCatalogSource, includeHidden = false): ProxyCatalogGroup[] {
+  const indexed = source.groups.map((group, index) => ({ group, index }));
+  const filtered = includeHidden ? indexed : indexed.filter(({ group }) => !group.hidden);
+  return filtered
+    .sort((a, b) => catalogGroupSortRank(a.group) - catalogGroupSortRank(b.group) || a.index - b.index)
+    .map(({ group }) => group);
+}
+
+/** Partition groups into primary visible groups and secondary hidden groups while preserving relative order. */
+export function catalogPartitionGroups(source: ProxyCatalogSource): {
+  visible: ProxyCatalogGroup[];
+  hidden: ProxyCatalogGroup[];
+  all: ProxyCatalogGroup[];
+} {
+  const visible = catalogVisibleGroups(source, false);
+  const hidden = source.groups
+    .map((group, index) => ({ group, index }))
+    .filter(({ group }) => Boolean(group.hidden))
+    .sort((a, b) => catalogGroupSortRank(a.group) - catalogGroupSortRank(b.group) || a.index - b.index)
+    .map(({ group }) => group);
+  return { visible, hidden, all: [...visible, ...hidden] };
+}
+
 /** Only reachable selectors matter: unrelated groups never block binding a node. */
 export function catalogSelectors(source: ProxyCatalogSource, itemId: string, selections: ProxyCatalogSelections): ProxyCatalogGroup[] {
-  if (source.nativeProfile && itemId) return source.groups.filter((g) => g.kind === 'select');
+  if (source.nativeProfile && itemId) {
+    return source.groups
+      .map((group, index) => ({ group, index }))
+      .filter(({ group }) => group.kind === 'select')
+      .sort((a, b) => Number(Boolean(a.group.hidden)) - Number(Boolean(b.group.hidden)) || a.index - b.index)
+      .map(({ group }) => group);
+  }
   const required: ProxyCatalogGroup[] = [];
   const visited = new Set<string>();
   const visit = (item: ProxyCatalogGroup | ProxyCatalogNode | undefined) => {
@@ -167,6 +350,7 @@ export function catalogErrorKey(error: unknown): string {
     CATALOG_DOWNLOAD_DENIED: 'downloadDenied', CATALOG_DOWNLOAD_TLS: 'downloadTls',
     CATALOG_DOWNLOAD_DNS: 'errorDns',
     CATALOG_TIMEOUT: 'timeout', CATALOG_LIMIT: 'tooLarge', CATALOG_BUSY: 'busy', CATALOG_FINISHING: 'busy',
+    CATALOG_FILE_TOO_LARGE: 'tooLarge', CATALOG_FILE_NOT_FOUND: 'resourceMissing', CATALOG_FILE_READ: 'invalidInput',
     CATALOG_CHANGED: 'changed', CATALOG_NOT_FOUND: 'changed', CATALOG_EXISTS: 'exists',
     CATALOG_PARTIAL_UNBIND: 'partialDelete',
     PROXY_ECH_DNS: 'errorEchDns', PROXY_DNS_FAILED: 'errorDns', PROXY_TLS_FAILED: 'errorTls', PROXY_HANDSHAKE_FAILED: 'errorHandshake',
@@ -195,9 +379,31 @@ export function catalogErrorKey(error: unknown): string {
   return `codex.proxy.catalog.${keys[code] ?? 'failed'}`;
 }
 
-export interface ProxyImportOptions { protocol: string; format: string; skipInvalid: boolean; skipDuplicates: boolean; fallbackName: string; resourceDirectory?: string; rulesName?: string }
+export interface ProxyImportOptions {
+  protocol: string;
+  format: string;
+  skipInvalid: boolean;
+  skipDuplicates: boolean;
+  fallbackName: string;
+  resourceDirectory?: string;
+  rulesName?: string;
+  localFilePath?: string;
+  persistPath?: boolean;
+  autoUpdate?: boolean;
+}
 export interface ProxyImportRow { line: number; name: string | null; protocol: string | null; server: string | null; port: number | null; authenticated: boolean; duplicate: boolean; error: string | null }
-export interface ProxyImportPreview { structured: boolean; rows: ProxyImportRow[]; valid: number; invalid: number; duplicates: number; pendingProviders?: number; nativeProfile?: boolean }
+export interface ProxyImportPreview {
+  structured: boolean;
+  rows: ProxyImportRow[];
+  valid: number;
+  invalid: number;
+  duplicates: number;
+  pendingProviders?: number;
+  nativeProfile?: boolean;
+  suggestedName?: string | null;
+  warnings?: string[];
+  skippedCount?: number;
+}
 export interface ProxyLatency { latencyMs: number; checkedAt: number }
 export function previewProxyImport(input: string, options: ProxyImportOptions): Promise<ProxyImportPreview> {
   return call('codex_proxy_catalog_preview', { input, options });

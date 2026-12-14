@@ -1,7 +1,20 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { catalogErrorKey, type ProxyCatalogNetwork, type ProxyCatalogSource } from '../../services/codexProxyCatalogService';
+import {
+  catalogErrorKey,
+  type ProxyCatalogNetwork,
+  type ProxyCatalogSource,
+  type ProxyTunBypassMode,
+} from '../../services/codexProxyCatalogService';
+import '../../styles/pages/codex-proxy-tun.css';
+
+const SOURCE_TUN_OPTIONS: readonly { value: '' | ProxyTunBypassMode; labelKey: string; fallback: string }[] = [
+  { value: '', labelKey: 'codexProxy.sourceTunModeDefault', fallback: '跟随全局' },
+  { value: 'auto', labelKey: 'codexProxy.tunModeAutoShort', fallback: '自动隔离' },
+  { value: 'physical_nic', labelKey: 'codexProxy.tunModePhysicalNicShort', fallback: '物理网卡直出' },
+  { value: 'follow_system', labelKey: 'codexProxy.tunModeFollowSystemShort', fallback: '跟随系统/TUN' },
+];
 
 export function CodexProxyResourceNetwork({ source, disabled, saving, onSave }: {
   source: ProxyCatalogSource;
@@ -12,15 +25,23 @@ export function CodexProxyResourceNetwork({ source, disabled, saving, onSave }: 
   const { t } = useTranslation();
   const id = useId();
   const saved = source.network ?? { doh: false };
-  const [draft, setDraft] = useState<{ doh: boolean; ipv6?: boolean; servers: string } | null>(null);
+  const savedTunMode: '' | ProxyTunBypassMode = saved.tunBypassMode ?? '';
+  const [draft, setDraft] = useState<{ doh: boolean; ipv6?: boolean; servers: string; tunBypassMode: '' | ProxyTunBypassMode } | null>(null);
   const [error, setError] = useState('');
   const serversField = useRef<HTMLTextAreaElement>(null);
   const errorElement = useRef<HTMLParagraphElement>(null);
-  const value = draft ?? { doh: saved.doh, ipv6: saved.ipv6, servers: (saved.dnsServers ?? []).join('\n') };
+  const value = draft ?? {
+    doh: saved.doh,
+    ipv6: saved.ipv6,
+    servers: (saved.dnsServers ?? []).join('\n'),
+    tunBypassMode: savedTunMode,
+  };
   const servers = value.doh ? value.servers.split('\n').map((line) => line.trim()).filter(Boolean) : saved.dnsServers ?? [];
   const ipv6 = value.ipv6 ?? source.ipv6Default ?? true;
   const savedIpv6 = saved.ipv6 ?? source.ipv6Default ?? true;
-  const dirty = value.doh !== saved.doh || value.ipv6 !== saved.ipv6
+  const dirty = value.doh !== saved.doh
+    || value.ipv6 !== saved.ipv6
+    || value.tunBypassMode !== savedTunMode
     || servers.join('\n') !== (saved.dnsServers ?? []).join('\n');
   const dnsError = error === 'codex.proxy.catalog.invalidDnsServer';
 
@@ -36,7 +57,13 @@ export function CodexProxyResourceNetwork({ source, disabled, saving, onSave }: 
     if (disabled || (!dirty && !error)) return;
     setError('');
     try {
-      await onSave({ doh: value.doh, ipv6: value.ipv6, dnsServers: servers });
+      const payload: ProxyCatalogNetwork = {
+        doh: value.doh,
+        ipv6: value.ipv6,
+        dnsServers: servers,
+        ...(value.tunBypassMode ? { tunBypassMode: value.tunBypassMode } : {}),
+      };
+      await onSave(payload);
       setDraft(null);
     } catch (cause) {
       const key = catalogErrorKey(cause);
@@ -67,6 +94,35 @@ export function CodexProxyResourceNetwork({ source, disabled, saving, onSave }: 
           setError('');
           setDraft({ ...value, ipv6: enabled === savedIpv6 ? saved.ipv6 : enabled });
         }}><span /></button>
+    </div>
+    <div className="codex-resource-network-tun">
+      <span id={`${id}-tun-label`} className="codex-resource-network-tun-label">
+        {t('codexProxy.sourceTunMode', 'TUN 共存隔离策略')}
+      </span>
+      <div className="proxy-tun-mode-group" role="radiogroup" aria-labelledby={`${id}-tun-label`}>
+        {SOURCE_TUN_OPTIONS.map((option) => {
+          const active = value.tunBypassMode === option.value;
+          return (
+            <button
+              key={option.value || 'global'}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              className={`proxy-tun-mode-btn${active ? ' is-active' : ''}`}
+              disabled={disabled}
+              onClick={() => {
+                setError('');
+                setDraft({ ...value, tunBypassMode: option.value });
+              }}
+            >
+              {t(option.labelKey, option.fallback)}
+            </button>
+          );
+        })}
+      </div>
+      <p className="codex-proxy-page-note">
+        {t('codexProxy.sourceTunModeHint', '可为此来源单独覆盖全局 TUN 共存隔离模式；默认跟随全局设置。')}
+      </p>
     </div>
     <div className="codex-resource-network-footer">
       <p className="codex-proxy-page-note">{t('codex.proxy.catalog.networkScope')}</p>

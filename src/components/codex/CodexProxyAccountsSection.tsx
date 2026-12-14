@@ -11,14 +11,22 @@ import { CodexAccountPlanBadge } from './CodexAccountPlanBadge';
 import { SingleSelectDropdown } from '../SingleSelectDropdown';
 import { CodexProxyBatchBindDialog } from './CodexProxyBatchBindDialog';
 import { CodexProxyAccountDialog, CodexProxyFollowDialog } from './CodexProxyAccountDialog';
+import {
+  buildNodeOccupancyMap,
+  useProxyNodeOccupancy,
+  type NodeOccupancyEntry,
+  type ProxyDrawerAccountNav,
+} from './ProxySelectorDrawer';
 import { useCodexProxyAccountName } from './useCodexProxyExitEditor';
 import { useCodexProxyWorkspace } from './CodexProxyWorkspaceContext';
 import '../../styles/pages/codex-proxy-accounts.css';
+import '../../styles/pages/codex-proxy-drawer.css';
 
 /** Full-width assignments. Account editors and runtime polling exist only while requested. */
 export function CodexProxyAccountsSection() {
   const { t } = useTranslation();
   const { accounts, selectedId, entryAccountId, selectAccount, catalog, catalogLoading, catalogError, acceptCatalog, unified, reloadUnified } = useCodexProxyWorkspace();
+  const workspaceOccupancy = useProxyNodeOccupancy();
   const resolveName = useCodexProxyAccountName();
   const eligible = useMemo(() => accounts.filter(canUseCodexAccountProxy), [accounts]);
   const [applied, setApplied] = useState<Record<string, ProxyBindingValue>>({});
@@ -38,6 +46,35 @@ export function CodexProxyAccountsSection() {
   const pickedAccounts = useMemo(() => eligible.filter((entry) => selection.includes(entry.id) && ready(entry)), [selection, eligible]);
   const allVisibleSelected = visible.length > 0 && visible.every((entry) => selection.includes(entry.id));
   const unifiedLabel = unified?.binding ? [unified.binding.sourceName, unified.binding.name, unified.binding.selectedName].filter(Boolean).join(' · ') : '';
+
+  // Live node occupancy map combining optimistic local updates with workspace occupancy.
+  const nodeOccupancy = useMemo(() => {
+    const entries: NodeOccupancyEntry[] = [];
+    for (const entry of eligible) {
+      const binding = savedValue(entry);
+      if (!binding?.itemId || entry.egress_proxy_disabled || entry.egress_proxy_client_defaults) continue;
+      entries.push({
+        label: resolveName(entry) || entry.email || entry.id,
+        sourceId: binding.sourceId,
+        itemId: binding.itemId,
+      });
+    }
+    const localMap = buildNodeOccupancyMap(entries);
+    if (!workspaceOccupancy) return localMap;
+    const codexLabels = new Set(eligible.map((entry) => resolveName(entry) || entry.email || entry.id));
+    const merged: Record<string, string[]> = { ...localMap };
+    for (const [key, labels] of Object.entries(workspaceOccupancy)) {
+      const nonCodex = labels.filter((label) => !codexLabels.has(label));
+      if (nonCodex.length === 0) continue;
+      const list = merged[key] ? [...merged[key]] : [];
+      for (const label of nonCodex) {
+        if (!list.includes(label)) list.push(label);
+      }
+      merged[key] = list;
+    }
+    return merged;
+  }, [eligible, savedValue, resolveName, workspaceOccupancy]);
+
   const recordApplied = useCallback((account: CodexAccount) => {
     applyCodexProxyAccountSnapshot(account);
     setApplied((old) => ({ ...old, [account.id]: account.egress_proxy ?? null }));
@@ -52,6 +89,38 @@ export function CodexProxyAccountsSection() {
     setSelection((old) => ids.every((id) => old.includes(id)) ? old.filter((id) => !ids.includes(id)) : [...new Set([...old, ...ids])]);
   };
   const open = (id: string, tab: 'edit' | 'details') => { selectAccount(id); setDialog({ id, tab }); };
+
+  // Prev / Next account navigation inside the slide-over drawer
+  const dialogList = useMemo(() => {
+    if (!dialog) return [];
+    return visible.some((entry) => entry.id === dialog.id) ? visible : eligible;
+  }, [dialog, visible, eligible]);
+
+  const accountNav = useMemo<ProxyDrawerAccountNav | undefined>(() => {
+    if (!dialog || dialogList.length <= 1) return undefined;
+    const index = dialogList.findIndex((entry) => entry.id === dialog.id);
+    if (index < 0) return undefined;
+    const prev = index > 0 ? dialogList[index - 1] : undefined;
+    const next = index < dialogList.length - 1 ? dialogList[index + 1] : undefined;
+    return {
+      index,
+      total: dialogList.length,
+      hasPrev: Boolean(prev),
+      hasNext: Boolean(next),
+      prevLabel: prev ? resolveName(prev) : undefined,
+      nextLabel: next ? resolveName(next) : undefined,
+      onPrev: () => {
+        if (!prev) return;
+        selectAccount(prev.id);
+        setDialog((curr) => (curr ? { ...curr, id: prev.id } : null));
+      },
+      onNext: () => {
+        if (!next) return;
+        selectAccount(next.id);
+        setDialog((curr) => (curr ? { ...curr, id: next.id } : null));
+      },
+    };
+  }, [dialog, dialogList, resolveName, selectAccount]);
 
   return <section className="codex-proxy-accounts" aria-label={t('codex.proxy.accounts.title')}>
     <div className="codex-proxy-accounts-toolbar">
@@ -89,7 +158,7 @@ export function CodexProxyAccountsSection() {
             <td className="codex-proxy-accounts-check-cell"><button type="button" role="checkbox" aria-checked={selection.includes(entry.id)}
               className="btn btn-secondary compact codex-proxy-accounts-check" disabled={!ready(entry)} onClick={() => toggle(entry.id)} aria-label={resolveName(entry)}>
               {selection.includes(entry.id) ? <CheckSquare size={17} /> : <Square size={17} />}</button></td>
-            <th scope="row"><div className="codex-proxy-accounts-identity"><span className="codex-proxy-accounts-avatar">{resolveName(entry).slice(0, 1).toUpperCase()}</span>
+            <th scope="row"><div className="codex-proxy-accounts-identity"><span className="codex-proxy-accounts-avatar">{Array.from(resolveName(entry))[0]?.toUpperCase() ?? '?'}</span>
               <span className="codex-proxy-accounts-name" title={resolveName(entry)}>{resolveName(entry)}</span>
               <CodexAccountPlanBadge account={entry} /></div></th>
             <td><span className={`codex-proxy-accounts-mode is-${mode}`}>{t(entry.egress_proxy_client_defaults ? 'codex.proxy.modeClient' : entry.egress_proxy_disabled ? 'codex.proxy.modeDisabled' : binding || entry.egress_proxy_error || entry.egress_proxy_legacy_bound ? 'codex.proxy.modeIndependent' : 'codex.proxy.managerAccounts.following')}</span></td>
@@ -107,10 +176,31 @@ export function CodexProxyAccountsSection() {
     </div>}
     <p className="codex-proxy-accounts-scope">{t('codex.proxy.managerAccounts.scope')}
       {accounts.length > eligible.length && <> {t('codex.proxy.unified.unsupported', { count: accounts.length - eligible.length })}</>}</p>
-    {dialog && eligible.some((entry) => entry.id === dialog.id) && <CodexProxyAccountDialog key={dialog.id} accountId={dialog.id} initialTab={dialog.tab}
-      onClose={() => setDialog(null)} onApplied={(account) => { setApplied((old) => ({ ...old, [account.id]: account.egress_proxy ?? null })); reloadUnified(); }} />}
-    {batchOpen && <CodexProxyBatchBindDialog accounts={pickedAccounts} catalog={catalog} resolveDisplayName={resolveName} savedValue={savedValue} onCatalogChange={acceptCatalog}
-      onClose={() => { setBatchOpen(false); reloadUnified(); }} onApplied={recordApplied} />}
+    {dialog && eligible.some((entry) => entry.id === dialog.id) && (
+      <CodexProxyAccountDialog
+        accountId={dialog.id}
+        initialTab={dialog.tab}
+        accountNav={accountNav}
+        nodeOccupancy={nodeOccupancy}
+        onClose={() => setDialog(null)}
+        onApplied={(account) => {
+          setApplied((old) => ({ ...old, [account.id]: account.egress_proxy ?? null }));
+          reloadUnified();
+        }}
+      />
+    )}
+    {batchOpen && (
+      <CodexProxyBatchBindDialog
+        accounts={pickedAccounts}
+        catalog={catalog}
+        resolveDisplayName={resolveName}
+        savedValue={savedValue}
+        nodeOccupancy={nodeOccupancy}
+        onCatalogChange={acceptCatalog}
+        onClose={() => { setBatchOpen(false); reloadUnified(); }}
+        onApplied={recordApplied}
+      />
+    )}
     {followOpen && <CodexProxyFollowDialog accounts={pickedAccounts.filter((entry) => savedValue(entry) || entry.egress_proxy_disabled || entry.egress_proxy_client_defaults)} onApplied={recordApplied}
       onClose={() => { setFollowOpen(false); reloadUnified(); }} />}
   </section>;
