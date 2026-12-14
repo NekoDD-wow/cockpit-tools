@@ -24,9 +24,12 @@ pub(crate) const KIND: &str = "mihomo-profile";
 const ERROR: &str = "PROXY_ENGINE_CONFIG_INVALID";
 const MAX_CONFIG: usize = MAX_PROFILE_BYTES;
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(45);
-/// Once at least one proxy-provider succeeds, wait at most this long for any
-/// remaining slow/hung providers before finalizing with the healthy ones.
+/// Once at least one proxy-provider succeeds during inventory import, wait at most
+/// this long for any remaining slow/hung providers before finalizing with the healthy ones.
 const PARTIAL_PROVIDER_GRACE: Duration = Duration::from_secs(20);
+/// During runtime/probe startup (when cached providers load immediately from disk),
+/// wait only briefly for any uncached/dead sibling providers before proceeding.
+const RUNTIME_PARTIAL_PROVIDER_GRACE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NativeProfile {
@@ -299,6 +302,9 @@ pub fn configuration_with_network(
         json!({"store-selected": false, "store-fake-ip": false}),
     );
     map.insert("log-level".into(), json!("warning"));
+    map.insert("tcp-concurrent".into(), json!(true));
+    map.insert("find-process-mode".into(), json!("off"));
+    map.insert("geo-auto-update".into(), json!(false));
     if !map.contains_key("proxy-groups") {
         map.insert("proxy-groups".into(), json!([]));
     }
@@ -319,9 +325,28 @@ pub fn configuration_with_network(
     }
 
     if target["rules"] != true {
+        // Forced-node/group tunnels override `rules` with `MATCH,<entry>` (or `global`),
+        // so `rule-providers` are unused and must be stripped along with any `rule-set:`
+        // references in `dns`. Also default HTTP proxy-providers without an explicit
+        // `proxy:` to `DIRECT` so provider refreshes never deadlock through `account-node`.
+        map.remove("rule-providers");
+        map.remove("sub-rules");
+        strip_dns_rule_set_references(map);
+        if let Some(providers) = map.get_mut("proxy-providers").and_then(Value::as_object_mut) {
+            for provider in providers.values_mut() {
+                if provider["type"] == "http"
+                    && provider
+                        .get("proxy")
+                        .and_then(Value::as_str)
+                        .is_none_or(|p| p.trim().is_empty())
+                {
+                    provider["proxy"] = json!("DIRECT");
+                }
+            }
+        }
         if target["name"] == "GLOBAL" {
             map.insert("mode".into(), json!("global"));
-            network.apply_to_mihomo_config(map, false);
+            network.apply_to_mihomo_config(map, true);
             return Ok(config);
         }
         let entry = profile.entry();
@@ -374,6 +399,8 @@ pub fn configuration_with_network(
         map.insert("proxy-groups".into(), json!(groups));
         map.insert("rules".into(), json!([format!("MATCH,{entry}")]));
         map.insert("mode".into(), json!("rule"));
+        network.apply_to_mihomo_config(map, true);
+        return Ok(config);
     }
 
     network.apply_to_mihomo_config(map, false);
@@ -446,22 +473,33 @@ pub fn configuration_for_batch_latency(
     serde_json::to_string(&Value::Object(map)).map_err(|_| ERROR.to_owned())
 }
 
-/// Remove `rule-set:` entries inside `dns.nameserver-policy` / `dns.proxy-server-nameserver-policy`
-/// when `rule-providers` are intentionally stripped (e.g. inventory mode).
+/// Remove `rule-set:` entries inside `dns` policy/filter sections whenever
+/// `rule-providers` are intentionally stripped (inventory or forced-node/group mode).
 fn strip_dns_rule_set_references(map: &mut Map<String, Value>) {
     let Some(dns) = map.get_mut("dns").and_then(Value::as_object_mut) else {
         return;
     };
-    for policy_key in ["nameserver-policy", "proxy-server-nameserver-policy"] {
+    for policy_key in [
+        "nameserver-policy",
+        "proxy-server-nameserver-policy",
+        "direct-nameserver-policy",
+    ] {
         if let Some(policy) = dns.get_mut(policy_key).and_then(Value::as_object_mut) {
             policy.retain(|k, _| !k.to_ascii_lowercase().starts_with("rule-set:"));
         }
     }
+    if let Some(filters) = dns.get_mut("fake-ip-filter").and_then(Value::as_array_mut) {
+        filters.retain(|item| {
+            item.as_str()
+                .is_none_or(|s| !s.to_ascii_lowercase().starts_with("rule-set:"))
+        });
+    }
 }
 
 /// Forced-node/group and inventory connections do not evaluate the subscription's
-/// routing table. Inventory mode ALWAYS strips `rules`, `sub-rules`, and ALL
-/// `rule-providers` so importing profiles with 17+ GitHub rulesets never stalls.
+/// routing table. Strip `rules`, `sub-rules`, and ALL `rule-providers` (plus DNS
+/// `rule-set:` references) so profiles with 17+ GitHub rulesets never stall on
+/// import, single-node probes, or forced-node tunnels.
 fn scoped_config(original: &Value, target: &Value) -> Value {
     let mut config = original.clone();
     if target["rules"] == true && target["inventory"] != true {
@@ -472,47 +510,8 @@ fn scoped_config(original: &Value, target: &Value) -> Value {
         .expect("validated native configuration");
     map.remove("rules");
     map.remove("sub-rules");
-    let providers = map.remove("rule-providers");
-    if target["inventory"] == true {
-        strip_dns_rule_set_references(map);
-        return config;
-    }
-
-    let mut required = std::collections::BTreeSet::new();
-    fn reference(text: &str, required: &mut std::collections::BTreeSet<String>) {
-        let lower = text.to_ascii_lowercase();
-        if lower.starts_with("rule-set:") {
-            required.extend(text[9..].split(',').map(|v| v.trim().to_owned()));
-        } else if lower.starts_with("rule-set,") {
-            if let Some(name) = text.split(',').nth(1) {
-                required.insert(name.trim().to_owned());
-            }
-        }
-    }
-    fn scan(value: &Value, required: &mut std::collections::BTreeSet<String>) {
-        match value {
-            Value::String(text) => reference(text, required),
-            Value::Array(values) => {
-                for value in values {
-                    scan(value, required);
-                }
-            }
-            Value::Object(values) => {
-                for (key, value) in values {
-                    reference(key, required);
-                    scan(value, required);
-                }
-            }
-            _ => {}
-        }
-    }
-    scan(&config, &mut required);
-    if let Some(Value::Object(mut providers)) = providers {
-        providers.retain(|name, _| required.contains(name));
-        if !providers.is_empty() {
-            config["rule-providers"] = Value::Object(providers);
-        }
-    }
+    map.remove("rule-providers");
+    strip_dns_rule_set_references(map);
     config
 }
 
@@ -744,6 +743,15 @@ pub(crate) async fn wait_providers(
     config: &Value,
     refreshing: bool,
 ) -> Result<(), String> {
+    wait_providers_for_target(tunnel, config, None, refreshing).await
+}
+
+pub(crate) async fn wait_providers_for_target(
+    tunnel: &engine::NodeTunnel,
+    config: &Value,
+    target: Option<&Value>,
+    refreshing: bool,
+) -> Result<(), String> {
     let has_proxy_providers = config["proxy-providers"]
         .as_object()
         .is_some_and(|entries| !entries.is_empty());
@@ -754,28 +762,45 @@ pub(crate) async fn wait_providers(
         return Ok(());
     }
 
+    let is_inventory = target.is_none_or(|t| t["inventory"] == true);
+    let required_provider = target
+        .filter(|t| t["inventory"] != true && t["rules"] != true)
+        .and_then(|t| t.get("provider"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let partial_grace = if is_inventory {
+        PARTIAL_PROVIDER_GRACE
+    } else {
+        RUNTIME_PARTIAL_PROVIDER_GRACE
+    };
+
     let has_inline_proxies = config["proxies"]
         .as_array()
         .is_some_and(|items| !items.is_empty());
     let controller = tunnel.controller();
+    let client = engine::build_native_client()?;
     let mut first_proxy_success: Option<Instant> = None;
 
     loop {
-        let response = match engine::native_request(&controller, "providers/proxies", None).await {
-            Ok(value) => value,
-            Err(error) => {
-                if !tunnel.is_running() {
-                    return Err(error);
+        let response =
+            match engine::native_request_with_client(&client, &controller, "providers/proxies", None)
+                .await
+            {
+                Ok(value) => value,
+                Err(error) => {
+                    if !tunnel.is_running() {
+                        return Err(error);
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
-        };
+            };
 
         let mut proxy_total = 0usize;
         let mut proxy_ready = 0usize;
         let mut proxy_failed = 0usize;
         let mut last_proxy_err: &'static str = "CATALOG_DOWNLOAD";
+        let mut required_provider_ready = false;
 
         if let Some(entries) = config["proxy-providers"].as_object() {
             proxy_total = entries.len();
@@ -797,16 +822,27 @@ pub(crate) async fn wait_providers(
                 };
 
                 if failed {
-                    proxy_failed += 1;
-                    last_proxy_err = if provider["type"] == "http" {
+                    let err = if provider["type"] == "http" {
                         "CATALOG_DOWNLOAD"
                     } else {
                         "PROXY_PROFILE_RESOURCE"
                     };
+                    if required_provider == Some(name.as_str()) {
+                        return Err(err.into());
+                    }
+                    proxy_failed += 1;
+                    last_proxy_err = err;
                 } else if has_nodes && (updated || provider["type"] == "inline") && cache_ok {
                     proxy_ready += 1;
+                    if required_provider == Some(name.as_str()) {
+                        required_provider_ready = true;
+                    }
                 }
             }
+        }
+
+        if required_provider.is_some() && required_provider_ready && !has_rule_providers {
+            return Ok(());
         }
 
         if proxy_ready > 0 && first_proxy_success.is_none() {
@@ -816,7 +852,8 @@ pub(crate) async fn wait_providers(
         let mut rules_settled = true;
         if has_rule_providers {
             let rule_providers =
-                engine::native_request(&controller, "providers/rules", None).await?;
+                engine::native_request_with_client(&client, &controller, "providers/rules", None)
+                    .await?;
             if let Some(entries) = config["rule-providers"].as_object() {
                 for (name, provider) in entries {
                     let failed = tunnel.native_provider_failed("rule", name);
@@ -848,7 +885,7 @@ pub(crate) async fn wait_providers(
 
         let proxies_all_settled = proxy_ready + proxy_failed >= proxy_total;
         let partial_grace_elapsed = first_proxy_success
-            .is_some_and(|since| since.elapsed() >= PARTIAL_PROVIDER_GRACE);
+            .is_some_and(|since| since.elapsed() >= partial_grace);
 
         if rules_settled && (proxies_all_settled || (proxy_ready > 0 && partial_grace_elapsed)) {
             if proxy_total > 0 && proxy_ready == 0 && !has_inline_proxies {
@@ -936,7 +973,11 @@ fn catalog(
                 name: name.clone(),
                 kind: kind.into(),
                 members: member_list,
-                url: proxy["testUrl"].as_str().map(str::to_owned),
+                url: proxy["testUrl"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
                 interval: None,
                 tolerance: None,
                 error: None,
@@ -1074,6 +1115,7 @@ pub fn binding_target(
             .native
             .as_ref()
             .and_then(|g| g["default-selected"].as_str())
+            .filter(|choice| !choice.trim().is_empty())
         {
             selections.insert(group.name.clone(), choice.into());
         }
@@ -1416,5 +1458,89 @@ proxies:
         assert!(profile.config["proxies"][1].get("flow").is_none());
         assert!(profile.config["proxies"][2].get("up").is_none());
         assert_eq!(profile.config["proxies"][2]["ports"], "20000-30000");
+    }
+
+    #[test]
+    fn forced_node_config_enables_tcp_concurrent_strips_rule_providers_and_sets_direct_provider_proxy() {
+        let yaml = synthetic_global_config_yaml();
+        let doc = document(&yaml).unwrap().unwrap();
+        let cancel = AtomicBool::new(false);
+        let profile = prepare_sync(doc, String::new(), "PROFILE".into(), &cancel).unwrap();
+
+        let follow_net = NetworkOptions {
+            tun_bypass_mode: Some("follow_system".into()),
+            ..Default::default()
+        };
+        let target = json!({
+            "type": "mihomo-profile-ref",
+            "name": "🇭🇰 AnyTLS [P1]",
+            "provider": "Provider_01"
+        });
+        let cfg = configuration_with_network(
+            &profile,
+            &target,
+            17891,
+            "user",
+            "pass",
+            &follow_net,
+        )
+        .unwrap();
+
+        assert_eq!(cfg["tcp-concurrent"], true);
+        assert_eq!(cfg["find-process-mode"], "off");
+        assert_eq!(cfg["geo-auto-update"], false);
+        assert_eq!(cfg["sniffer"], json!({"enable": false}));
+        assert_eq!(cfg["tun"], json!({"enable": false}));
+        assert!(
+            cfg.get("rule-providers").is_none(),
+            "forced single-node probe/tunnel must never retain GitHub rule-providers"
+        );
+        assert!(cfg["dns"]["nameserver-policy"]
+            .as_object()
+            .unwrap()
+            .is_empty());
+        assert_eq!(cfg["proxy-providers"]["Provider_01"]["proxy"], "DIRECT");
+        assert_eq!(cfg["rules"], json!(["MATCH,account-node"]));
+    }
+
+    #[test]
+    fn catalog_normalizes_empty_mihomo_selector_test_url_to_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let _guard = crate::modules::account::TEST_DATA_DIR_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_test = std::env::var_os("COCKPIT_TOOLS_TEST_DATA_DIR");
+        let prev_data = std::env::var_os("COCKPIT_TOOLS_DATA_DIR");
+        std::env::set_var("COCKPIT_TOOLS_TEST_DATA_DIR", dir.path());
+        std::env::set_var("COCKPIT_TOOLS_DATA_DIR", dir.path());
+
+        let doc = document("proxies:\n  - { name: n1, type: socks5, server: 127.0.0.1, port: 1080 }\n")
+            .unwrap()
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        let profile = prepare_sync(doc, String::new(), "P".into(), &cancel).unwrap();
+
+        let proxies_resp = json!({
+            "proxies": {
+                "n1": { "type": "Socks5" },
+                "良心云": { "type": "Selector", "all": ["n1"], "now": "n1", "testUrl": "" },
+                "Auto": { "type": "URLTest", "all": ["n1"], "now": "n1", "testUrl": "https://cp.cloudflare.com/generate_204" }
+            }
+        });
+        let parsed = catalog(profile, proxies_resp, json!({"providers": {}})).unwrap();
+
+        match prev_test {
+            Some(v) => std::env::set_var("COCKPIT_TOOLS_TEST_DATA_DIR", v),
+            None => std::env::remove_var("COCKPIT_TOOLS_TEST_DATA_DIR"),
+        }
+        match prev_data {
+            Some(v) => std::env::set_var("COCKPIT_TOOLS_DATA_DIR", v),
+            None => std::env::remove_var("COCKPIT_TOOLS_DATA_DIR"),
+        }
+
+        let sel = parsed.groups.iter().find(|g| g.name == "良心云").unwrap();
+        assert_eq!(sel.url, None, "empty testUrl from Mihomo Selector must normalize to None");
+        let auto = parsed.groups.iter().find(|g| g.name == "Auto").unwrap();
+        assert_eq!(auto.url.as_deref(), Some("https://cp.cloudflare.com/generate_204"));
     }
 }

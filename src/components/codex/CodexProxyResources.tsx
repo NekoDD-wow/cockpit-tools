@@ -29,9 +29,10 @@ import { cancelProxyCatalog, catalogErrorKey, clearProxyCatalogDefault, getProxy
   type ProxyCatalog, type ProxyCatalogSource, type ProxyCatalogDependencies, type ProxyCatalogNetwork, type ProxyCatalogSelections } from '../../services/codexProxyCatalogService';
 import '../../styles/pages/codex-proxy-resources.css';
 
-export function CodexProxyResources({ onAssign, onBindingsChanged }: {
+export function CodexProxyResources({ onAssign, onBindingsChanged, onCatalogChange }: {
   onAssign: (sourceId: string, itemId: string, selections: ProxyCatalogSelections, groupId: string, catalog: ProxyCatalog) => void;
   onBindingsChanged: (sourceId: string, sourceRemoved: boolean) => Promise<void>;
+  onCatalogChange?: (catalog: ProxyCatalog) => void;
 }) {
   const { t } = useTranslation();
   const { readiness } = useCodexProxyEngine();
@@ -77,6 +78,8 @@ export function CodexProxyResources({ onAssign, onBindingsChanged }: {
   const defaultErrorElement = useRef<HTMLDivElement>(null);
   const catalogRevision = useRef(0);
   const removalProgress = useRef<ProxyRemovalProgress>({});
+  const onCatalogChangeRef = useRef(onCatalogChange);
+  onCatalogChangeRef.current = onCatalogChange;
   const source = catalog.sources.find((entry) => entry.id === sourceId);
   const deletingRevision = catalog.sources.find((entry) => entry.id === deleting?.id)?.revision;
   const latency = useProxyLatency(source);
@@ -118,6 +121,7 @@ export function CodexProxyResources({ onAssign, onBindingsChanged }: {
     catalogRevision.current += 1;
     setCatalog(next);
     setSourceId((previous) => next.sources.some((entry) => entry.id === previous) ? previous : '');
+    onCatalogChangeRef.current?.(next);
   };
   useEffect(() => {
     mounted.current = true;
@@ -400,7 +404,7 @@ export function CodexProxyResources({ onAssign, onBindingsChanged }: {
               </>}
             <div className="codex-resource-selection-bar">
               <span className="codex-resource-selection"><ShieldCheck size={17} /><strong>{selected?.name ?? t('codex.proxy.managerResources.pickNode')}</strong></span>
-              <div className="codex-resource-bind-controls"><button type="button" className="btn btn-secondary compact" disabled={locked || !selectionReady} onClick={() => void run('probe', async (id) => { const checked = await probeProxyCatalog(id, source.id, itemId, selections ?? {}); if (mounted.current) setResult(checked); }, true)}><Activity size={15} />{t('codex.proxy.test')}</button>
+              <div className="codex-resource-bind-controls"><button type="button" className="btn btn-secondary compact" disabled={locked || !selectionReady} onClick={() => void run('probe', async (id) => { const checked = await probeProxyCatalog(id, source.id, itemId, selections ?? {}); if (mounted.current) setResult(checked); }, true)}>{busy === 'probe' ? <RefreshCw size={15} className="loading-spinner" /> : <Activity size={15} />}{t(busy === 'probe' ? 'codex.proxy.testing' : 'codex.proxy.test')}</button>
                 <button type="button" className="btn btn-primary compact" disabled={locked || !selectionReady} onClick={() => assign(source)}>{t('codex.proxy.managerResources.assign')}<ArrowRight size={14} /></button></div>
             </div>
             {result && <output className="codex-proxy-check-result" aria-live="polite"><ShieldCheck size={18} /><div><strong>{t('codex.proxy.testPassed')}</strong><span>{result.protocol} · {result.ip} · {result.latencyMs} ms</span><time dateTime={new Date(result.checkedAt).toISOString()}>{new Date(result.checkedAt).toLocaleString()}</time></div></output>}

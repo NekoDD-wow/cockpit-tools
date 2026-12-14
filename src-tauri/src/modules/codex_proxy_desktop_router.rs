@@ -873,6 +873,9 @@ fn parse_doh_json_answers(http_response: &[u8]) -> Vec<IpAddr> {
     let Some(end) = text.rfind('}') else {
         return Vec::new();
     };
+    if end < start {
+        return Vec::new();
+    }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text[start..=end]) else {
         return Vec::new();
     };

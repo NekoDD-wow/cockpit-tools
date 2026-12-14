@@ -13,6 +13,7 @@ import {
   type CodexProxyProbeResult,
 } from '../../services/codexAccountProxyService';
 import { defaultProxySelections } from '../../utils/codexProxySelection';
+import { safeRandomUuid } from '../../utils/codexProxyLatency';
 import { codexProxyAccountName, exitDraftState, restoreExitChoice, type CodexProxyAccountIdentity, type CodexProxyExitChoice } from '../../utils/codexProxyDraft';
 import { useCodexProxyWorkspace } from './CodexProxyWorkspaceContext';
 
@@ -139,7 +140,7 @@ export function useCodexProxyExitEditor(accountId: string): CodexProxyExitEditor
     setBusy('test'); setError(''); setNotice('');
     const id = account.id;
     const current = generation.current;
-    const requestId = crypto.randomUUID();
+    const requestId = safeRandomUuid();
     testingId.current = { accountId: scope === 'saved' ? id : undefined, requestId };
     try {
       const checked = scope === 'selection'

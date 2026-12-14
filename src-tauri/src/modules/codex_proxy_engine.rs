@@ -26,7 +26,9 @@ use super::codex_proxy_subscription_parser::native as native_profile;
 pub(crate) use delay::{
     build_delay_client, query_delay_pooled, validate_delay_url, DelayOutcome,
 };
-pub(crate) use native::{native_request, start_native_inspection};
+pub(crate) use native::{
+    build_native_client, native_request, native_request_with_client, start_native_inspection,
+};
 
 pub const ENGINE_VERSION: &str = "1.19.33";
 const START_TIMEOUT: Duration = Duration::from_secs(8);
@@ -804,7 +806,7 @@ fn configuration(
     let mut config = json!({
         "mixed-port": port, "bind-address": "127.0.0.1", "allow-lan": false,
         "authentication": [format!("{username}:{password}")], "skip-auth-prefixes": [],
-        "mode": "rule", "log-level": "warning", "ipv6": true,
+        "mode": "rule", "log-level": "warning", "ipv6": true, "tcp-concurrent": true,
         "find-process-mode": "off", "geo-auto-update": false,
         "profile": {"store-selected": false, "store-fake-ip": false},
         "tun": {"enable": false}, "sniffer": {"enable": false},
@@ -979,16 +981,26 @@ async fn start_with_binary_options(
     unified_delay: bool,
 ) -> Result<NodeTunnel, String> {
     network.validate()?;
-    let startup_timeout = if outbound["inspection"] == true
+    let is_inspection = outbound["inspection"] == true
         || outbound
             .as_array()
-            .is_some_and(|items| items.iter().any(|item| item["inspection"] == true))
-    {
+            .is_some_and(|items| items.iter().any(|item| item["inspection"] == true));
+    let outbound = native_profile::resolve(outbound).await?;
+    let has_native_providers = native_profile::from_outbound(&outbound)
+        .ok()
+        .flatten()
+        .is_some_and(|(p, _, _)| {
+            p.config["proxy-providers"]
+                .as_object()
+                .is_some_and(|m| !m.is_empty())
+        });
+    let startup_timeout = if is_inspection {
         Duration::from_secs(35)
+    } else if has_native_providers {
+        Duration::from_secs(15)
     } else {
         START_TIMEOUT
     };
-    let outbound = native_profile::resolve(outbound).await?;
     let (outbound, dependencies) = native::dependencies(binary, outbound).await?;
     if SHUTTING_DOWN.load(Ordering::SeqCst) {
         return Err("PROXY_ENGINE_STOPPED".into());
@@ -1271,29 +1283,86 @@ async fn start_inner(
             })
             .await;
             if matches!(authenticated, Ok(Ok(true))) && tunnel.is_running() {
-                if let Some((_, _, selections)) = &native {
-                    native_profile::wait_providers(&tunnel, &readiness_config, false).await?;
-                    for (group, selected) in selections {
-                        let path = format!("proxies/{}", urlencoding::encode(group));
-                        // The socket can be ready before native providers. Wait
-                        // for the saved member under the outer startup deadline.
-                        loop {
-                            if !tunnel.is_running() {
-                                return Err("PROXY_ENGINE_START_FAILED".into());
+                if let Some((profile, target, selections)) = &native {
+                    native_profile::wait_providers_for_target(
+                        &tunnel,
+                        &readiness_config,
+                        Some(target),
+                        false,
+                    )
+                    .await?;
+                    // A direct leaf-node binding routes `MATCH,account-node -> <leaf>` without
+                    // traversing unrelated selector groups, unless an inline proxy declares a
+                    // `dialer-proxy` chain that could point through a group.
+                    let is_direct_leaf = target["rules"] != true
+                        && target.get("type").and_then(Value::as_str) == Some("mihomo-profile-ref");
+                    let has_dialer_proxy = profile.config["proxies"]
+                        .as_array()
+                        .is_some_and(|items| {
+                            items.iter().any(|p| {
+                                p.get("dialer-proxy")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| !s.is_empty() && s != "DIRECT")
+                            })
+                        });
+                    if !selections.is_empty() && (!is_direct_leaf || has_dialer_proxy) {
+                        let client = build_native_client()?;
+                        let target_group_name = target.get("name").and_then(Value::as_str);
+                        for (group, selected) in selections {
+                            if selected.trim().is_empty() {
+                                continue;
                             }
-                            if let Ok(metadata) =
-                                native_request(&tunnel.controller, &path, None).await
-                            {
-                                if metadata["all"].as_array().is_some_and(|all| {
-                                    all.iter().any(|name| name.as_str() == Some(selected))
-                                }) {
+                            let is_target_group = target_group_name == Some(group.as_str());
+                            let path = format!("proxies/{}", urlencoding::encode(group));
+                            let group_wait_started = Instant::now();
+                            let mut member_present = false;
+                            // Wait for the saved member under the outer startup deadline.
+                            // Non-target background groups (e.g. from a failed sibling provider)
+                            // time out quickly instead of blocking startup indefinitely.
+                            loop {
+                                if !tunnel.is_running() {
+                                    return Err("PROXY_ENGINE_START_FAILED".into());
+                                }
+                                if let Ok(metadata) = native_request_with_client(
+                                    &client,
+                                    &tunnel.controller,
+                                    &path,
+                                    None,
+                                )
+                                .await
+                                {
+                                    if metadata["all"].as_array().is_some_and(|all| {
+                                        all.iter().any(|name| name.as_str() == Some(selected))
+                                    }) {
+                                        member_present = true;
+                                        break;
+                                    }
+                                    if !is_target_group
+                                        && group_wait_started.elapsed()
+                                            >= Duration::from_millis(500)
+                                    {
+                                        break;
+                                    }
+                                } else if !is_target_group
+                                    && group_wait_started.elapsed() >= Duration::from_millis(500)
+                                {
                                     break;
                                 }
+                                tokio::time::sleep(Duration::from_millis(50)).await;
                             }
-                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            if member_present {
+                                let put_res = native_request_with_client(
+                                    &client,
+                                    &tunnel.controller,
+                                    &path,
+                                    Some(json!({"name": selected})),
+                                )
+                                .await;
+                                if is_target_group {
+                                    put_res?;
+                                }
+                            }
                         }
-                        native_request(&tunnel.controller, &path, Some(json!({"name":selected})))
-                            .await?;
                     }
                 }
                 return Ok(tunnel);

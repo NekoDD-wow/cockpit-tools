@@ -48,9 +48,17 @@ export function defaultProxySelections(source: ProxyCatalogSource, itemId: strin
     if (![...source.nodes, ...source.groups].some((item) => item.id === itemId && item.supported)) return null;
     const selections: ProxyCatalogSelections = {};
     for (const group of source.groups.filter((g) => g.kind === 'select')) {
-      const member = chosen[group.id] ?? group.nativeSelection ?? group.members[0];
-      if (!member || !group.members.includes(member)) return null;
-      selections[group.id] = member;
+      const explicit = chosen[group.id];
+      if (explicit !== undefined) {
+        if (!group.members.includes(explicit)) return null;
+        selections[group.id] = explicit;
+        continue;
+      }
+      if (group.nativeSelection && group.members.includes(group.nativeSelection)) {
+        selections[group.id] = group.nativeSelection;
+      } else if (group.members[0]) {
+        selections[group.id] = group.members[0];
+      }
     }
     return selections;
   }

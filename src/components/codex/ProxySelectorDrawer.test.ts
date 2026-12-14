@@ -512,3 +512,73 @@ test('batch mode renders selected account badge and triggers 1-to-1 distribution
   assert.match(html, /Clear Proxy/);
   assert.match(html, /Assign All to Selected/);
 });
+
+test('interactive drawer passes groupId and groupName for single-node test and resets stale browsing group after refresh', () => {
+  const singleTested: unknown[][] = [];
+  const batchTested: unknown[][] = [];
+
+  const h = loadHookModule(new URL('./ProxySelectorDrawer.tsx', import.meta.url), {
+    'react-dom': { createPortal: (tree: unknown) => tree },
+    'react-i18next': { useTranslation: () => ({ t: (key: string, fallback?: string) => (typeof fallback === 'string' ? fallback : key) }) },
+    '../../services/codexProxyCatalogService': catalogService,
+    '../../utils/codexProxyPickerModel': pickerModel,
+    '../../hooks/useEscClose': { useEscCloseTopmost: () => {} },
+    '../../hooks/useModalScrollLock': { useModalScrollLock: () => {} },
+    '../../hooks/useModalFocusTrap': { useModalFocusTrap: () => {} },
+    '../ModalErrorMessage': { ModalErrorMessage: () => null },
+    './CodexProxySelectionIssues': { CodexProxySelectionIssues: () => null },
+  }, { document: { body: {} } });
+
+  const latencyController: DrawerLatencyController = {
+    ...baseLatency,
+    testSingleNode: async (srcId, nodeId, opts) => {
+      singleTested.push([srcId, nodeId, opts]);
+      return null;
+    },
+    testBatch: async (srcId, nodeIds, groupName, opts) => {
+      batchTested.push([srcId, nodeIds, groupName, opts]);
+      return null;
+    },
+  };
+
+  let currentSource = sampleSource;
+  h.render(() => h.exports.ProxySelectorDrawer({
+    title: 'alice@example.com',
+    onClose: () => {},
+    sources: [currentSource],
+    sourceId: 'src-1',
+    itemId: '',
+    groupId: 'g-ai',
+    selections: {},
+    onSourceChange: () => {},
+    onSelectItem: () => {},
+    latency: latencyController,
+  }));
+
+  const firstTree = elements(h.flush());
+  const firstLatencyBtns = firstTree.filter((el) => el.type === 'button' && String(el.props?.className).includes('proxy-drawer-latency-btn'));
+  assert.ok(firstLatencyBtns.length > 0);
+  firstLatencyBtns[0].props.onClick({ stopPropagation: () => {} });
+  assert.equal(singleTested.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(singleTested[0][2])), {
+    groupId: 'g-ai',
+    groupName: '𝑨𝑰-𝑶𝒏𝒍𝒚',
+  });
+
+  // Simulate an in-place refresh (same sourceId, new revision) that removes group g-ai
+  currentSource = {
+    ...sampleSource,
+    revision: 'rev-2',
+    groups: sampleSource.groups.filter((g) => g.id !== 'g-ai'),
+  };
+  h.flush();
+  const afterResetTree = elements(h.flush());
+  const speedtestBtn = afterResetTree.find((el) => el.type === 'button' && String(el.props?.className).includes('proxy-drawer-speedtest-btn'));
+  assert.ok(speedtestBtn);
+  speedtestBtn.props.onClick();
+  assert.equal(batchTested.length, 1);
+  assert.equal(batchTested[0][2], '𝑭𝑰𝑵𝑨𝑳', 'stale removed browsingGroupId should fall back to first visible group');
+  assert.deepEqual(JSON.parse(JSON.stringify(batchTested[0][3])), { groupId: 'g-final' });
+
+  h.unmount();
+});

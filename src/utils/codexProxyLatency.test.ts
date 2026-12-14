@@ -135,7 +135,8 @@ test('useProxyLatency streams batch progress, defers sortRevision until completi
   let unlistenCalls = 0;
   const cancelledBatchIds: string[] = [];
   const batchDeferred = deferred<any>();
-  const singleDeferred = deferred<{ latencyMs: number; checkedAt: number }>();
+  const singleDeferred = deferred<any>();
+  const batchRequests: Array<{ sourceId: string; batchId: string; nodeIds?: string[]; groupName?: string; concurrency?: number }> = [];
   let capturedBatchId = '';
 
   const harness = loadHookModule(
@@ -151,7 +152,11 @@ test('useProxyLatency streams batch progress, defers sortRevision until completi
         },
       },
       '../../services/codexProxyCatalogService': {
-        batchLatencyProxyCatalog: async (req: { batchId: string }) => {
+        batchLatencyProxyCatalog: async (req: { sourceId: string; batchId: string; nodeIds?: string[]; groupName?: string; concurrency?: number }) => {
+          batchRequests.push(req);
+          if (req.nodeIds?.length === 1 && req.concurrency === 1) {
+            return singleDeferred.promise;
+          }
           capturedBatchId = req.batchId;
           return batchDeferred.promise;
         },
@@ -159,15 +164,11 @@ test('useProxyLatency streams batch progress, defers sortRevision until completi
           cancelledBatchIds.push(batchId);
           return true;
         },
-        measureProxyLatency: async () => singleDeferred.promise,
         catalogErrorKey: (e: unknown) => `err:${String(e)}`,
         catalogLatencyCandidates: () => ['n1', 'n2', 'n3'],
       },
       '../../services/codexProxyEngineService': {
         preflightCodexProxyEngine: async () => ({ status: 'ready' }),
-      },
-      '../../utils/codexProxyEnginePrerequisite': {
-        proxyEnginePrerequisiteKey: () => null,
       },
       '../../utils/codexProxyLatency': await import('./codexProxyLatency'),
     },
@@ -215,21 +216,35 @@ test('useProxyLatency streams batch progress, defers sortRevision until completi
   assert.equal(state.entries.n3.status, 'queued');
   assert.equal(state.sortRevision, 0, 'sortRevision must stay frozen during active streaming batch');
 
-  // Single-node test on n2 during active batch must NOT cancel batch or wipe n1
+  // Single-node test on n2 during active batch uses pooled batchLatencyProxyCatalog without cancelling batch or wiping n1
   const singlePromise = state.testSingleNode('src-1', 'n2');
   await settlePromises();
   state = harness.flushPending() ?? state;
   assert.equal(cancelledBatchIds.length, 0, 'testSingleNode must not cancel active batch');
   assert.equal(state.entries.n2.status, 'testing');
   assert.equal(state.entries.n1.ms, 88, 'other results must remain untouched');
+  assert.equal(batchRequests.length, 2);
+  assert.deepEqual(Array.from(batchRequests[1].nodeIds ?? []), ['n2']);
+  assert.notEqual(batchRequests[1].batchId, capturedBatchId, 'single-node test must use its own isolated batchId');
 
-  singleDeferred.resolve({ latencyMs: 120, checkedAt: 5000 });
+  singleDeferred.resolve({
+    batchId: batchRequests[1].batchId,
+    sourceId: 'src-1',
+    total: 1,
+    completed: 1,
+    okCount: 1,
+    timeoutCount: 0,
+    failedCount: 0,
+    cancelled: false,
+    results: [{ nodeId: 'n2', status: 'ok', latencyMs: 120, checkedAt: 5000 }],
+  });
   const singleEntry: ProxyNodeLatencyEntry = await singlePromise;
   state = harness.flushPending() ?? state;
   assert.equal(singleEntry.status, 'ok');
   assert.equal(singleEntry.ms, 120);
   assert.equal(state.entries.n2.ms, 120);
   assert.equal(state.running, true, 'batch must still be running');
+  assert.equal(state.sortRevision, 0, 'single-node completion must not bump sortRevision mid-click');
 
   // Complete batch
   batchDeferred.resolve({
@@ -514,9 +529,10 @@ test('CodexProxyResourceNodes renders FlClash grid, group tabs, region chips, lo
   assert.match(html, /codex-resource-nodes-more/);
 });
 
-test('useProxyLatency testSingleNode with groupId updates entries and results immediately before any testBatch', async () => {
-  const singleDeferred = deferred<{ latencyMs: number; checkedAt: number }>();
-  const measureCalls: Array<{ sourceId: string; nodeId: string; groupId?: string }> = [];
+test('useProxyLatency testSingleNode uses warm batchLatencyProxyCatalog with resolved groupName and ignores stale overlaps', async () => {
+  const singleDeferred = deferred<any>();
+  const batchDeferred = deferred<any>();
+  const batchCalls: Array<{ sourceId: string; nodeIds?: string[]; groupName?: string; concurrency?: number }> = [];
 
   const harness = loadHookModule(
     new URL('../components/codex/useProxyLatency.ts', import.meta.url),
@@ -525,22 +541,22 @@ test('useProxyLatency testSingleNode with groupId updates entries and results im
         listen: async () => () => {},
       },
       '../../services/codexProxyCatalogService': {
-        batchLatencyProxyCatalog: async () => {
-          throw new Error('should not invoke batchLatencyProxyCatalog');
+        batchLatencyProxyCatalog: async (req: { sourceId: string; batchId: string; nodeIds?: string[]; groupName?: string; concurrency?: number }) => {
+          batchCalls.push({
+            sourceId: req.sourceId,
+            nodeIds: req.nodeIds,
+            groupName: req.groupName,
+            concurrency: req.concurrency,
+          });
+          if (batchCalls.length === 1) return singleDeferred.promise;
+          return batchDeferred.promise;
         },
         cancelBatchLatencyProxyCatalog: async () => true,
-        measureProxyLatency: async (_reqId: string, sourceId: string, nodeId: string, _rev: string, groupId?: string) => {
-          measureCalls.push({ sourceId, nodeId, groupId });
-          return singleDeferred.promise;
-        },
         catalogErrorKey: (e: unknown) => `err:${String(e)}`,
         catalogLatencyCandidates: () => ['n1', 'n2'],
       },
       '../../services/codexProxyEngineService': {
         preflightCodexProxyEngine: async () => ({ status: 'ready' }),
-      },
-      '../../utils/codexProxyEnginePrerequisite': {
-        proxyEnginePrerequisiteKey: () => null,
       },
       '../../utils/codexProxyLatency': await import('./codexProxyLatency'),
     },
@@ -554,18 +570,141 @@ test('useProxyLatency testSingleNode with groupId updates entries and results im
 
   assert.equal(state.entries.n1?.status, 'testing', 'entries.n1 must show testing immediately');
   assert.equal(state.results.n1?.status, 'running', 'results.n1 must show running immediately');
-  assert.deepEqual(JSON.parse(JSON.stringify(measureCalls)), [
-    { sourceId: 'src-1', nodeId: 'n1', groupId: 'g-select-1' },
+  assert.equal(state.running, false, 'single-node test must not set batch running=true');
+  assert.deepEqual(JSON.parse(JSON.stringify(batchCalls)), [
+    { sourceId: 'src-1', nodeIds: ['n1'], groupName: '𝑭𝑰𝑵𝑨𝑳', concurrency: 1 },
   ]);
 
-  singleDeferred.resolve({ latencyMs: 63, checkedAt: 9000 });
-  await pending;
+  // Starting a batch while single-node is still in flight supersedes the earlier single-node check.
+  const batchPromise = state.testBatch('src-1', ['n1', 'n2'], '𝑭𝑰𝑵𝑨𝑳');
   await settlePromises();
   state = harness.flushPending() ?? state;
 
+  batchDeferred.resolve({
+    batchId: 'b-new',
+    sourceId: 'src-1',
+    total: 2,
+    completed: 2,
+    okCount: 2,
+    timeoutCount: 0,
+    failedCount: 0,
+    cancelled: false,
+    results: [
+      { nodeId: 'n1', status: 'ok', latencyMs: 63, checkedAt: 9000 },
+      { nodeId: 'n2', status: 'ok', latencyMs: 118, checkedAt: 9000 },
+    ],
+  });
+  await batchPromise;
+  await settlePromises();
+  state = harness.flushPending() ?? state;
+
+  // Late failure from the superseded single-node call must NOT overwrite the newer batch result.
+  singleDeferred.reject(new Error('PROXY_PROBE_FAILED'));
+  const late = await pending;
+  await settlePromises();
+  state = harness.flushPending() ?? state;
+
+  assert.equal(late, null);
   assert.equal(state.entries.n1?.status, 'ok');
   assert.equal(state.entries.n1?.ms, 63);
   assert.deepEqual(state.results.n1, { status: 'success', value: { latencyMs: 63, checkedAt: 9000 } });
   harness.unmount();
+});
+
+test('catalogErrorKey and proxyErrorKey map local-file, storage, Fake-IP, and probe errors cleanly', async () => {
+  const { catalogErrorKey } = await import('../services/codexProxyCatalogService');
+  const { proxyErrorKey } = await import('../services/codexAccountProxyService');
+
+  assert.equal(catalogErrorKey('CATALOG_FILE_NOT_FOUND'), 'codexProxy.errorFileNotFound');
+  assert.equal(catalogErrorKey('CATALOG_FILE_READ'), 'codexProxy.errorFileRead');
+  assert.equal(catalogErrorKey('CATALOG_STORAGE'), 'codexProxy.errorStorage');
+  assert.equal(catalogErrorKey('PROXY_FAKE_IP_BLOCKED'), 'codexProxy.errorFakeIpBlocked');
+  assert.equal(catalogErrorKey('PROXY_CONNECT_FAILED'), 'codexProxy.errorConnectFailed');
+  assert.equal(catalogErrorKey('PROXY_RESOURCE_SELECTION_REQUIRED'), 'codexProxy.errorSelectionRequired');
+  assert.equal(catalogErrorKey('SUBSCRIPTION_ITEM_LIMIT_TRUNCATED'), 'codexProxy.warningItemLimitTruncated');
+  assert.equal(catalogErrorKey('PROXY_PROBE_RESPONSE'), 'codex.proxy.probeFailed');
+
+  assert.equal(proxyErrorKey('PROXY_FAKE_IP_BLOCKED'), 'codexProxy.errorFakeIpBlocked');
+  assert.equal(proxyErrorKey('PROXY_CONNECT_FAILED'), 'codexProxy.errorConnectFailed');
+  assert.equal(proxyErrorKey('CATALOG_STORAGE'), 'codexProxy.errorStorage');
+});
+
+test('defaultProxySelections handles native Clash profiles with empty or stale select groups without blocking probe/save', async () => {
+  const { defaultProxySelections } = await import('./codexProxySelection');
+  const nativeSource: ProxyCatalogSource = {
+    ...sampleSource,
+    nativeProfile: true,
+    groups: [
+      mkGroup('g-main', '良心云', 'select', ['🇭🇰 HK-01', '🇯🇵 JP-01'], false),
+      { ...mkGroup('g-stale', 'StaleSel', 'select', ['🇯🇵 JP-01'], false), nativeSelection: 'Removed Node' },
+      mkGroup('g-empty', 'EmptyFilter', 'select', [], true),
+    ],
+  };
+
+  assert.deepEqual(defaultProxySelections(nativeSource, 'n1', {}), {
+    'g-main': '🇭🇰 HK-01',
+    'g-stale': '🇯🇵 JP-01',
+  });
+  assert.equal(
+    defaultProxySelections(nativeSource, 'n1', { 'g-main': 'NonExistent' }),
+    null,
+    'explicit invalid member must still be rejected',
+  );
+});
+
+test('CodexProxyResourceForm local file tab uses Choose File label instead of Choose Folder', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const zh = (await import('../locales/zh-CN.json')).default as Record<string, any>;
+  const lookup = (key: string, fallback?: string) => {
+    const val = key.split('.').reduce<any>((acc, part) => (acc && typeof acc === 'object' ? acc[part] : undefined), zh);
+    return typeof val === 'string' ? val : (fallback ?? key);
+  };
+
+  const formHarness = loadHookModule(
+    new URL('../components/codex/CodexProxyResourceForm.tsx', import.meta.url),
+    {
+      'react-dom': { createPortal: (tree: unknown) => tree },
+      'react-i18next': { useTranslation: () => ({ t: lookup }) },
+      '@tauri-apps/plugin-dialog': { open: async () => null },
+      '@tauri-apps/api/webview': { getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }) },
+      '../../hooks/useDurableUiSetting': { useDurableUiSetting: () => 'socks5' },
+      '../../utils/durableUiSettings': { previewDurableUiSetting: () => {} },
+      '../../hooks/useModalFocusTrap': { useModalFocusTrap: () => {} },
+      '../../hooks/useModalScrollLock': { useModalScrollLock: () => {} },
+      '../../hooks/useEscClose': { useEscCloseTopmost: () => {} },
+      '../SingleSelectDropdown': { SingleSelectDropdown: () => null },
+      '../../services/codexProxyCatalogService': await import('../services/codexProxyCatalogService'),
+    },
+    { window: {}, document: { body: {} } },
+  );
+
+  // Switch to Local File tab and render markup with zh-CN translations
+  formHarness.render(() =>
+    formHarness.exports.CodexProxyResourceForm({
+      busy: false,
+      error: '',
+      onSubmit: () => {},
+      onClose: () => {},
+      onEdit: () => {},
+    }),
+  );
+  const findElements = (node: any): any[] => {
+    if (!node || typeof node !== 'object') return [];
+    if (Array.isArray(node)) return node.flatMap(findElements);
+    return [node, ...findElements(node.props?.children)];
+  };
+  const initialTree = findElements(formHarness.flush());
+  const tabs = initialTree.filter((el) => el.type === 'button' && el.props?.role === 'tab');
+  assert.equal(tabs.length, 3);
+  tabs[1].props.onClick(); // switch to 'file' tab
+  const fileTree = formHarness.flush();
+  const html = renderToStaticMarkup(fileTree);
+
+  // File path browse button says 选择文件 while Resource Directory keeps 选择目录
+  assert.match(html, /文件路径/);
+  assert.match(html, /选择文件/);
+  assert.match(html, /资源目录/);
+  assert.match(html, /选择目录/);
+  formHarness.unmount();
 });
 

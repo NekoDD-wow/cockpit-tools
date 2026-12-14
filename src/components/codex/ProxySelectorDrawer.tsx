@@ -624,6 +624,17 @@ export function ProxySelectorDrawer({
     }
   }, [browsingGroupId, hiddenGroups]);
 
+  // If the source refreshes in place and the currently browsed group disappears, reset cleanly.
+  useEffect(() => {
+    if (!activeSource) {
+      if (browsingGroupId) setBrowsingGroupId('');
+      return;
+    }
+    if (browsingGroupId && !activeSource.groups.some((entry) => entry.id === browsingGroupId)) {
+      setBrowsingGroupId(visibleGroups[0]?.id ?? '');
+    }
+  }, [activeSource, browsingGroupId, visibleGroups]);
+
   const cancelLatency = useCallback(() => {
     if (latency.cancelBatch) latency.cancelBatch();
     else latency.cancel();
@@ -744,29 +755,30 @@ export function ProxySelectorDrawer({
     if (!activeSource || !testableNodeIds.length) return;
     if (latency.testBatch) {
       void latency.testBatch(activeSource.id, testableNodeIds, activeGroup?.name, {
-        groupId: browsingGroupId || undefined,
+        groupId: activeGroup?.id,
       });
     } else {
-      latency.measure(testableNodeIds, false, browsingGroupId || undefined);
+      latency.measure(testableNodeIds, false, activeGroup?.id);
     }
-  }, [latency, cancelLatency, activeSource, testableNodeIds, activeGroup?.name, browsingGroupId]);
+  }, [latency, cancelLatency, activeSource, testableNodeIds, activeGroup?.id, activeGroup?.name]);
 
   const handleTestSingleNode = useCallback((nodeId: string) => {
     if (!activeSource) return;
     if (latency.testSingleNode) {
       void latency.testSingleNode(activeSource.id, nodeId, {
-        groupId: browsingGroupId || undefined,
+        groupId: activeGroup?.id,
+        groupName: activeGroup?.name,
       });
     } else {
-      latency.measure([nodeId], false, browsingGroupId || undefined);
+      latency.measure([nodeId], false, activeGroup?.id);
     }
-  }, [latency, activeSource, browsingGroupId]);
+  }, [latency, activeSource, activeGroup?.id, activeGroup?.name]);
 
   const handleSelectLeafNode = useCallback((node: ProxyCatalogNode) => {
     if (selectionBusy || pendingCatalogAction) return;
     if (!node.supported && !node.insecure) return;
-    onSelectItem(node.id, browsingGroupId, {}, { instant: instantApplySupported && instantApply });
-  }, [selectionBusy, pendingCatalogAction, onSelectItem, browsingGroupId, instantApplySupported, instantApply]);
+    onSelectItem(node.id, activeGroup?.id ?? '', {}, { instant: instantApplySupported && instantApply });
+  }, [selectionBusy, pendingCatalogAction, onSelectItem, activeGroup?.id, instantApplySupported, instantApply]);
 
   const handleBindActiveGroup = useCallback(() => {
     if (!activeSource || !activeGroup || selectionBusy || pendingCatalogAction) return;

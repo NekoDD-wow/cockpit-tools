@@ -130,6 +130,13 @@ export function CodexProxyResourceNodes({
     setVisibleLimit(NODE_PAGE_CHUNK);
   }, [source.id]);
 
+  // Clear stale group tab if the source refreshes in place and removes that group.
+  useEffect(() => {
+    if (activeGroupId && !source.groups.some((entry) => entry.id === activeGroupId)) {
+      setActiveGroupId('');
+    }
+  }, [source.groups, activeGroupId]);
+
   // Reset pagination chunk when active filters change.
   useEffect(() => {
     setVisibleLimit(NODE_PAGE_CHUNK);
@@ -234,7 +241,10 @@ export function CodexProxyResourceNodes({
 
   const handleSingleNodeTest = (nodeId: string) => {
     if (latency.testSingleNode) {
-      void latency.testSingleNode(source.id, nodeId, { groupId: activeGroup?.id });
+      void latency.testSingleNode(source.id, nodeId, {
+        groupId: activeGroup?.id,
+        groupName: activeGroup?.name,
+      });
     } else {
       latency.measure([nodeId], false, activeGroup?.id);
     }

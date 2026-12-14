@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, Check, ShieldCheck } from 'lucide-react';
+import { Activity, Check, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { AntigravityProxyView, antigravityProxyApi } from '../../services/antigravityProxyService';
 import {
   cancelProxyCatalog,
@@ -65,6 +65,7 @@ export function PlatformAccountProxyDialog({
   const [mode, setMode] = useState<'follow' | 'independent'>('follow');
   const [draft, setDraft] = useState<CodexProxyExitChoice | null>(null);
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
@@ -78,9 +79,13 @@ export function PlatformAccountProxyDialog({
   const restored = useMemo(() => restoreExitChoice(catalog, view?.binding), [catalog, view?.binding]);
   const choice = draft ?? restored;
   const sources = useMemo(() => catalog.sources.filter(proxySourceInspectable), [catalog]);
+  const activeSource = useMemo(
+    () => sources.find((entry) => entry.id === choice.sourceId) ?? sources[0],
+    [sources, choice.sourceId],
+  );
   const source = catalog.sources.find((entry) => entry.id === choice.sourceId);
   const selections = source ? defaultProxySelections(source, choice.itemId, choice.selections) : null;
-  const latency = useProxyLatency(source ?? sources[0]);
+  const latency = useProxyLatency(activeSource);
   const bound = Boolean(view?.binding || view?.legacyBound || view?.error);
   const unchanged = Boolean(view?.binding) && !view?.error && sameExitChoice(restored, choice);
   const locked = loading || busy || pending;
@@ -153,7 +158,7 @@ export function PlatformAccountProxyDialog({
     nextSelections?: ProxyCatalogSelections,
     options?: { instant?: boolean },
   ) => {
-    const targetSourceId = choice.sourceId || sources[0]?.id || '';
+    const targetSourceId = activeSource?.id || '';
     const nextChoice: CodexProxyExitChoice = {
       sourceId: targetSourceId,
       itemId: nextItemId,
@@ -186,7 +191,7 @@ export function PlatformAccountProxyDialog({
       operation.current = false;
       if (live.current) setBusy(false);
     }
-  }, [choice.sourceId, sources, select, loading, pending, catalog.sources, latency, api, accountId, onSaved, t]);
+  }, [activeSource, select, loading, pending, catalog.sources, latency, api, accountId, onSaved, t]);
 
   const submit = async () => {
     if (!canSave || operation.current) return;
@@ -213,6 +218,7 @@ export function PlatformAccountProxyDialog({
     if (operation.current || !selections || !source) return;
     operation.current = true;
     setBusy(true);
+    setTesting(true);
     setError('');
     setResult(null);
     latency.cancel();
@@ -226,7 +232,10 @@ export function PlatformAccountProxyDialog({
     } finally {
       requestId.current = null;
       operation.current = false;
-      if (live.current) setBusy(false);
+      if (live.current) {
+        setBusy(false);
+        setTesting(false);
+      }
     }
   };
 
@@ -264,6 +273,7 @@ export function PlatformAccountProxyDialog({
       </button>
       <CodexProxyResources
         onBindingsChanged={async () => reloadResources()}
+        onCatalogChange={setCatalog}
         onAssign={(sourceId, itemId, selected, groupId, next) => {
           setCatalog(next);
           setMode('independent');
@@ -306,9 +316,10 @@ export function PlatformAccountProxyDialog({
   const extraActions = !loading && view && !resources && mode === 'independent' && sources.length > 0 ? (
     <>
       <button type="button" className="btn btn-secondary compact" disabled={locked || selections === null} onClick={() => void probe()}>
-        <Activity size={14} />{t('codex.proxy.test')}
+        {testing ? <RefreshCw size={14} className="loading-spinner" /> : <Activity size={14} />}
+        {t(testing ? 'codex.proxy.testing' : 'codex.proxy.test')}
       </button>
-      {requestId.current && (
+      {testing && (
         <button
           type="button"
           className="btn btn-secondary compact"
@@ -346,7 +357,13 @@ export function PlatformAccountProxyDialog({
       onClose={onClose}
       closeDisabled={busy || pending}
       errorMessage={error || (view?.error ? t('codex.proxy.unified.errorStale') : '')}
-      statusNotice={savedNotice ? <><Check size={14} /><span>{savedNotice}</span></> : undefined}
+      statusNotice={
+        savedNotice
+          ? <><Check size={14} /><span>{savedNotice}</span></>
+          : result
+            ? <><ShieldCheck size={14} /><span>{t('codex.proxy.testPassed')} · {result.protocol} · {result.ip} · {result.latencyMs} ms</span></>
+            : undefined
+      }
       customBody={customBody}
       bodyFooter={bodyFooter}
       sources={sources}

@@ -100,9 +100,13 @@ export function cancelCodexAccountProxy(accountId: string, requestId: string): P
 export function proxyErrorKey(error: unknown, fallback: 'saveFailed' | 'probeFailed' = 'saveFailed'): string {
   const prerequisite = proxyEnginePrerequisiteKey(error);
   if (prerequisite) return prerequisite;
-  const code = String(error).replace(/^Error:\s*/, '');
+  const code = String(error).replace(/^Error:\s*/, '').trim();
   if (code === 'UNIFIED_PROXY_STORAGE' || code === 'UNIFIED_PROXY_LOADING') return 'codex.proxy.unified.errorRead';
   if (code === 'UNIFIED_PROXY_TIMEOUT') return 'codex.proxy.unified.errorTimeout';
+  if (code === 'CATALOG_STORAGE') return 'codexProxy.errorStorage';
+  if (code === 'PROXY_FAKE_IP_BLOCKED') return 'codexProxy.errorFakeIpBlocked';
+  if (code === 'PROXY_CONNECT_FAILED') return 'codexProxy.errorConnectFailed';
+  if (code === 'PROXY_RESOURCE_SELECTION_REQUIRED') return 'codexProxy.errorSelectionRequired';
   if (code === 'PROXY_BINDING_CHANGED' && fallback === 'probeFailed') return 'codex.proxy.currentLatencyChanged';
   if (code === 'PROXY_ENGINE_CONFIG_INVALID') return 'codex.proxy.catalog.reasonInvalid';
   const compatibility: Record<string,string> = {PROXY_ECH_DNS:'errorEchDns',PROXY_DNS_FAILED:'errorDns',PROXY_TLS_FAILED:'errorTls',PROXY_HANDSHAKE_FAILED:'errorHandshake',PROXY_CONNECTION_REFUSED:'errorRefused',PROXY_CONNECT_TIMEOUT:'errorConnectTimeout',PROXY_TARGET_FAILED:'errorTarget',PROXY_INTERFACE_FAILED:'errorInterface',PROXY_NETWORK_INVALID:'errorInterface'};

@@ -264,7 +264,7 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
         }
       })
       .catch(() => {
-        setPreviewError('codex.proxy.catalog.resourceMissing');
+        setPreviewError('codexProxy.errorFileRead');
       });
   };
 
@@ -601,7 +601,7 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
                   />
                   <button type="button" className="btn btn-secondary compact" disabled={busy} onClick={chooseLocalFile}>
                     <FolderOpen size={14} aria-hidden="true" />
-                    {t('codex.proxy.catalog.browseResources')}
+                    {t('codexProxy.chooseFile', '选择文件')}
                   </button>
                 </div>
               </label>

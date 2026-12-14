@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Activity, Check, Eye, EyeOff, Lock, ShieldCheck } from 'lucide-react';
+import { Activity, Check, Eye, EyeOff, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import type { Account } from '../../types/account';
 import { SingleSelectDropdown } from '../SingleSelectDropdown';
 import { antigravityProxyApi, type AntigravityProxyExitSummary, type AntigravityProxyView } from '../../services/antigravityProxyService';
@@ -93,6 +93,7 @@ export function AntigravityProxyAccountDialog({
   const [showPassword, setShowPassword] = useState(false);
   const [draft, setDraft] = useState<CodexProxyExitChoice | null>(null);
   const [busy, setBusy] = useState(false);
+  const [testing, setTesting] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const [savedNotice, setSavedNotice] = useState('');
@@ -107,9 +108,13 @@ export function AntigravityProxyAccountDialog({
   const restored = useMemo(() => restoreExitChoice(catalog, view?.binding), [catalog, view?.binding]);
   const choice = draft ?? restored;
   const sources = useMemo(() => catalog.sources.filter(proxySourceInspectable), [catalog]);
+  const activeSource = useMemo(
+    () => sources.find((entry) => entry.id === choice.sourceId) ?? sources[0],
+    [sources, choice.sourceId],
+  );
   const catalogSource = catalog.sources.find((entry) => entry.id === choice.sourceId);
   const selections = catalogSource ? defaultProxySelections(catalogSource, choice.itemId, choice.selections) : null;
-  const latency = useProxyLatency(catalogSource ?? sources[0]);
+  const latency = useProxyLatency(activeSource);
 
   const savedSummary = (view?.direct ? view?.binding : view?.legacy) as AntigravityProxyExitSummary | null | undefined;
   const savedHasAuth = Boolean(savedSummary?.hasAuth);
@@ -217,7 +222,7 @@ export function AntigravityProxyAccountDialog({
     nextSelections?: ProxyCatalogSelections,
     options?: { instant?: boolean },
   ) => {
-    const targetSourceId = choice.sourceId || sources[0]?.id || '';
+    const targetSourceId = activeSource?.id || '';
     const nextChoice: CodexProxyExitChoice = {
       sourceId: targetSourceId,
       itemId: nextItemId,
@@ -250,7 +255,7 @@ export function AntigravityProxyAccountDialog({
       operation.current = false;
       if (live.current) setBusy(false);
     }
-  }, [choice.sourceId, sources, select, loading, pending, catalog.sources, latency, account.id, accept, t]);
+  }, [activeSource, select, loading, pending, catalog.sources, latency, account.id, accept, t]);
 
   const submit = async () => {
     if (!canSave || operation.current) return;
@@ -278,6 +283,7 @@ export function AntigravityProxyAccountDialog({
     if (operation.current || !selections || !catalogSource) return;
     operation.current = true;
     setBusy(true);
+    setTesting(true);
     setError('');
     setResult(null);
     latency.cancel();
@@ -291,7 +297,10 @@ export function AntigravityProxyAccountDialog({
     } finally {
       requestId.current = null;
       operation.current = false;
-      if (live.current) setBusy(false);
+      if (live.current) {
+        setBusy(false);
+        setTesting(false);
+      }
     }
   };
 
@@ -369,6 +378,7 @@ export function AntigravityProxyAccountDialog({
       </button>
       <CodexProxyResources
         onBindingsChanged={async () => { await useAntigravityProxyStore.getState().reload(); }}
+        onCatalogChange={setCatalog}
         onAssign={(sourceId, itemId, selected, groupId, next) => {
           setCatalog(next);
           setMode('independent');
@@ -516,9 +526,10 @@ export function AntigravityProxyAccountDialog({
   const extraActions = !loading && view && !resources && mode === 'independent' && source === 'resource' && sources.length > 0 ? (
     <>
       <button type="button" className="btn btn-secondary compact" disabled={locked || selections === null} onClick={() => void probe()}>
-        <Activity size={14} />{t('codex.proxy.test')}
+        {testing ? <RefreshCw size={14} className="loading-spinner" /> : <Activity size={14} />}
+        {t(testing ? 'codex.proxy.testing' : 'codex.proxy.test')}
       </button>
-      {requestId.current && (
+      {testing && (
         <button
           type="button"
           className="btn btn-secondary compact"
@@ -559,7 +570,13 @@ export function AntigravityProxyAccountDialog({
       onClose={onClose}
       closeDisabled={busy || pending}
       errorMessage={error || (view?.error ? t('codex.proxy.unified.errorStale') : '')}
-      statusNotice={savedNotice ? <><Check size={14} /><span>{savedNotice}</span></> : undefined}
+      statusNotice={
+        savedNotice
+          ? <><Check size={14} /><span>{savedNotice}</span></>
+          : result
+            ? <><ShieldCheck size={14} /><span>{t('codex.proxy.testPassed')} · {result.protocol} · {result.ip} · {result.latencyMs} ms</span></>
+            : undefined
+      }
       banner={banner}
       customBody={customBody}
       bodyFooter={bodyFooter}

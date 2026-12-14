@@ -101,7 +101,11 @@ export function CodexProxyAccountDialog({
   liveAccountId.current = accountId;
 
   const availableSources = useMemo(() => catalog.sources.filter(proxySourceInspectable), [catalog]);
-  const latency = useProxyLatency(editor.source ?? availableSources[0]);
+  const activeSource = useMemo(
+    () => availableSources.find((entry) => entry.id === editor.sourceId) ?? availableSources[0],
+    [availableSources, editor.sourceId],
+  );
+  const latency = useProxyLatency(activeSource);
   const saving = editor.busy === 'save' || editor.busy === 'unbind' || instantSaving;
   const measuring = Boolean(editor.busy) || catalogPending || instantSaving;
   const runtime = useCodexProxyRuntimeStatus(accountId, editor.savedBinding, tab === 'edit' && editor.saved);
@@ -172,7 +176,7 @@ export function CodexProxyAccountDialog({
     nextSelections?: ProxyCatalogSelections,
     options?: { instant?: boolean },
   ) => {
-    const targetSourceId = editor.sourceId || availableSources[0]?.id || '';
+    const targetSourceId = activeSource?.id || '';
     const resolvedInputSelections = nextSelections ?? {};
     setSubmitted(false);
     setInstantError('');
@@ -208,7 +212,7 @@ export function CodexProxyAccountDialog({
         setInstantSaving(false);
       }
     }
-  }, [editor, availableSources, targetReady, instantSaving, catalog.sources, accountId, t]);
+  }, [editor, activeSource, targetReady, instantSaving, catalog.sources, accountId, t]);
 
   const modeOptions = useMemo<ProxyDrawerModeOption[]>(() => {
     const list: CodexDialogMode[] = ['follow', 'independent', 'client', 'disabled'];
@@ -238,7 +242,9 @@ export function CodexProxyAccountDialog({
     ? <><Check size={14} /><span>{instantNotice}</span></>
     : submitted && editor.notice
       ? <><Check size={14} /><span>{t('codex.proxy.saved')}</span></>
-      : undefined;
+      : editor.result
+        ? <><ShieldCheck size={14} /><span>{t('codex.proxy.testPassed')} · {editor.result.protocol} · {editor.result.ip} · {editor.result.latencyMs} ms</span></>
+        : undefined;
 
   const headerTabs = (
     <div className="codex-proxy-account-dialog-tabs" role="tablist" aria-label={t('codex.proxy.accounts.title')}>

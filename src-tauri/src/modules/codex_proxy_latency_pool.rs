@@ -519,6 +519,7 @@ async fn start_warm_engine(
             map.insert("log-level".into(), json!("warning"));
             map.insert("ipv6".into(), json!(true));
             map.insert("unified-delay".into(), json!(true));
+            map.insert("tcp-concurrent".into(), json!(true));
             map.insert("find-process-mode".into(), json!("off"));
             map.insert("geo-auto-update".into(), json!(false));
             map.insert(
@@ -698,7 +699,15 @@ pub(crate) async fn measure_single_node(
             checked_at: chrono::Utc::now().timestamp_millis(),
         }),
         DelayOutcome::Timeout => Err("PROXY_PROBE_TIMEOUT".into()),
-        DelayOutcome::Failed(code) => Err(warm.tunnel.failure(code)),
+        DelayOutcome::Failed(code) => {
+            // Do not read a stale error latched by another node on the shared warm engine;
+            // only fall back to process failure classification if the engine itself exited.
+            if warm.tunnel.is_running() {
+                Err(code)
+            } else {
+                Err(warm.tunnel.failure(code))
+            }
+        }
     }
 }
 
@@ -752,6 +761,15 @@ struct TargetSpec {
     unsupported_reason: Option<String>,
 }
 
+fn non_empty_group_url(group: &super::codex_proxy_subscription_parser::ParsedGroup) -> Option<String> {
+    group
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_owned)
+}
+
 fn resolve_target_node_ids(
     catalog: &ParsedCatalog,
     node_ids: Option<&[String]>,
@@ -765,7 +783,17 @@ fn resolve_target_node_ids(
                 dedup.push(id.clone());
             }
         }
-        return Ok((dedup, None));
+        let group_url = group_name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|group_key| {
+                catalog
+                    .groups
+                    .iter()
+                    .find(|g| g.name == group_key || g.id == group_key)
+            })
+            .and_then(non_empty_group_url);
+        return Ok((dedup, group_url));
     }
 
     if let Some(group_key) = group_name.map(str::trim).filter(|s| !s.is_empty()) {
@@ -806,7 +834,7 @@ fn resolve_target_node_ids(
                 }
             }
         }
-        return Ok((ordered, group.url.clone()));
+        return Ok((ordered, non_empty_group_url(group)));
     }
 
     // All leaf nodes in source (skipping the synthetic native-profile rules node).
@@ -852,14 +880,23 @@ pub async fn run_batch_latency(
         request.group_name.as_deref(),
     )?;
 
-    let raw_test_url = request
+    let test_url = if let Some(explicit) = request
         .test_url
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(group_test_url.as_deref())
-        .unwrap_or(DEFAULT_TEST_URL);
-    let test_url = engine::validate_delay_url(raw_test_url)?;
+    {
+        engine::validate_delay_url(explicit)?
+    } else if let Some(group_url) = group_test_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|url| engine::validate_delay_url(url).ok())
+    {
+        group_url
+    } else {
+        engine::validate_delay_url(DEFAULT_TEST_URL)?
+    };
     let timeout_ms = request
         .timeout_ms
         .unwrap_or(DEFAULT_TIMEOUT_MS)
@@ -1716,5 +1753,39 @@ mod tests {
         assert_eq!(r_to.status, "timeout");
         assert_eq!(r_inline.status, "ok");
         assert_eq!(r_inline.latency_ms, Some(27));
+    }
+
+    #[test]
+    fn resolve_target_node_ids_ignores_empty_selector_group_test_url() {
+        let cat = ParsedCatalog {
+            native: None,
+            nodes: vec![ParsedNode {
+                id: "n-1".into(),
+                name: "HK 01".into(),
+                protocol: "vless".into(),
+                outbound: Some(json!({"type": "mihomo-profile-ref", "name": "HK 01"})),
+                error: None,
+            }],
+            groups: vec![super::super::codex_proxy_subscription_parser::ParsedGroup {
+                id: "g-1".into(),
+                name: "良心云".into(),
+                kind: "select".into(),
+                members: vec!["HK 01".into()],
+                url: Some(String::new()),
+                interval: None,
+                tolerance: None,
+                error: None,
+                native: None,
+            }],
+        };
+
+        let (ids, group_url) = resolve_target_node_ids(&cat, None, Some("良心云")).unwrap();
+        assert_eq!(ids, vec!["n-1"]);
+        assert_eq!(group_url, None, "empty group url must become None");
+
+        let (ids2, group_url2) =
+            resolve_target_node_ids(&cat, Some(&["n-1".to_string()]), Some("良心云")).unwrap();
+        assert_eq!(ids2, vec!["n-1"]);
+        assert_eq!(group_url2, None);
     }
 }

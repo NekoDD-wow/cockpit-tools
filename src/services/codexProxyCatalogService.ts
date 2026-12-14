@@ -341,16 +341,23 @@ export function catalogUnsupportedKey(item?: { error?: string | null; kind?: str
 export function catalogErrorKey(error: unknown): string {
   const prerequisite = proxyEnginePrerequisiteKey(error);
   if (prerequisite) return prerequisite;
-  const code = String(error).replace(/^Error:\s*/, '');
+  const code = String(error).replace(/^Error:\s*/, '').trim();
   if (code === 'UNIFIED_PROXY_STORAGE' || code === 'UNIFIED_PROXY_LOADING') return 'codex.proxy.unified.errorRead';
   if (code === 'UNIFIED_PROXY_TIMEOUT') return 'codex.proxy.unified.errorTimeout';
+  if (code === 'CATALOG_FILE_NOT_FOUND') return 'codexProxy.errorFileNotFound';
+  if (code === 'CATALOG_FILE_READ') return 'codexProxy.errorFileRead';
+  if (code === 'CATALOG_STORAGE') return 'codexProxy.errorStorage';
+  if (code === 'PROXY_FAKE_IP_BLOCKED') return 'codexProxy.errorFakeIpBlocked';
+  if (code === 'PROXY_CONNECT_FAILED') return 'codexProxy.errorConnectFailed';
+  if (code === 'PROXY_RESOURCE_SELECTION_REQUIRED') return 'codexProxy.errorSelectionRequired';
+  if (code === 'SUBSCRIPTION_ITEM_LIMIT_TRUNCATED') return 'codexProxy.warningItemLimitTruncated';
   const keys: Record<string, string> = {
     IMPORT_INVALID: 'invalidInput', IMPORT_AMBIGUOUS: 'ambiguous', IMPORT_EMPTY: 'noNewNodes', CATALOG_URL: 'invalidInput', CATALOG_NAME: 'invalidInput', CATALOG_FORMAT: 'invalidInput',
     CATALOG_INVALID: 'invalidInput', CATALOG_DOWNLOAD: 'downloadFailed', CATALOG_REDIRECT: 'downloadRedirect',
     CATALOG_DOWNLOAD_DENIED: 'downloadDenied', CATALOG_DOWNLOAD_TLS: 'downloadTls',
     CATALOG_DOWNLOAD_DNS: 'errorDns',
     CATALOG_TIMEOUT: 'timeout', CATALOG_LIMIT: 'tooLarge', CATALOG_BUSY: 'busy', CATALOG_FINISHING: 'busy',
-    CATALOG_FILE_TOO_LARGE: 'tooLarge', CATALOG_FILE_NOT_FOUND: 'resourceMissing', CATALOG_FILE_READ: 'invalidInput',
+    CATALOG_FILE_TOO_LARGE: 'tooLarge',
     CATALOG_CHANGED: 'changed', CATALOG_NOT_FOUND: 'changed', CATALOG_EXISTS: 'exists',
     CATALOG_PARTIAL_UNBIND: 'partialDelete',
     PROXY_ECH_DNS: 'errorEchDns', PROXY_DNS_FAILED: 'errorDns', PROXY_TLS_FAILED: 'errorTls', PROXY_HANDSHAKE_FAILED: 'errorHandshake',
@@ -375,7 +382,10 @@ export function catalogErrorKey(error: unknown): string {
   if (code === 'PROXY_UNSUPPORTED_PROTOCOL') return 'codex.proxy.unsupportedProtocol';
   if (code === 'PROXY_ENGINE_CONFIG_INVALID') return 'codex.proxy.catalog.reasonInvalid';
   if (code === 'PROXY_PROBE_TIMEOUT' || code === 'PROXY_ENGINE_TIMEOUT') return 'codex.proxy.probeTimeout';
-  if (code === 'PROXY_PROBE_FAILED') return 'codex.proxy.probeFailed';
+  if (code === 'PROXY_PROBE_FAILED' || code === 'PROXY_PROBE_RESPONSE' || code === 'PROXY_ENGINE_STOPPED' || code === 'PROXY_RUNTIME_NOT_READY') return 'codex.proxy.probeFailed';
+  if (code === 'PROXY_RUNTIME_BUSY' || code === 'PROXY_RUNTIME_STARTING') return 'codex.proxy.probeBusy';
+  if (code === 'PROXY_RUNTIME_CAPACITY') return 'codex.proxy.runtimeCapacity';
+  if (code === 'PROXY_RUNTIME_FAILED' || code === 'PROXY_RUNTIME_READ_TIMEOUT') return 'codex.proxy.runtimeReadFailed';
   return `codex.proxy.catalog.${keys[code] ?? 'failed'}`;
 }
 

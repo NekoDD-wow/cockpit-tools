@@ -5,13 +5,11 @@ import {
   cancelBatchLatencyProxyCatalog,
   catalogErrorKey,
   catalogLatencyCandidates,
-  measureProxyLatency,
   type ProxyBatchLatencySummary,
   type ProxyCatalogSource,
   type ProxyLatencyProgressEvent,
 } from '../../services/codexProxyCatalogService';
 import { preflightCodexProxyEngine } from '../../services/codexProxyEngineService';
-import { proxyEnginePrerequisiteKey } from '../../utils/codexProxyEnginePrerequisite';
 import {
   isLatencyEntryFresh,
   latencyEntryToLegacyState,
@@ -34,6 +32,7 @@ export interface ProxyBatchLatencyOptions {
 
 export interface ProxySingleNodeLatencyOptions {
   groupId?: string;
+  groupName?: string;
   testUrl?: string;
   timeoutMs?: number;
 }
@@ -154,6 +153,13 @@ export function useProxyLatency(source: ProxyCatalogSource | undefined): UseProx
   const activeBatch = useRef<ActiveBatchContext | null>(null);
   const batchGen = useRef(0);
   const sourceGen = useRef(0);
+  const nodeOpGen = useRef<Map<string, number>>(new Map());
+
+  const bumpNodeOpGen = useCallback((nodeId: string): number => {
+    const next = (nodeOpGen.current.get(nodeId) ?? 0) + 1;
+    nodeOpGen.current.set(nodeId, next);
+    return next;
+  }, []);
 
   const entries = useMemo<Record<string, ProxyNodeLatencyEntry>>(
     () => (cache.key === key ? cache.entries : {}),
@@ -218,6 +224,7 @@ export function useProxyLatency(source: ProxyCatalogSource | undefined): UseProx
   useLayoutEffect(() => {
     sourceGen.current += 1;
     batchGen.current += 1;
+    nodeOpGen.current.clear();
     stopActiveBatch(true, false);
     setCache({ key, entries: {} });
     setProgress({
@@ -274,6 +281,9 @@ export function useProxyLatency(source: ProxyCatalogSource | undefined): UseProx
     }
 
     const currentGen = ++batchGen.current;
+    for (const id of pendingIds) {
+      bumpNodeOpGen(id);
+    }
     const batchId = safeRandomUuid();
     const targetIdSet = new Set(pendingIds);
     const ctx: ActiveBatchContext = {
@@ -361,16 +371,17 @@ export function useProxyLatency(source: ProxyCatalogSource | undefined): UseProx
       ctx.unlisten = unlisten;
 
       const resolvedGroupName = groupName
-        ?? (options?.groupId && currentSource
+        ?? (options?.groupId && currentSource && currentSource.id === targetSourceId
           ? currentSource.groups.find((g) => g.id === options.groupId)?.name
           : undefined);
 
+      const explicitTestUrl = options?.testUrl?.trim();
       const summary = await batchLatencyProxyCatalog({
         sourceId: targetSourceId,
         batchId,
         ...(pendingIds.length > 0 ? { nodeIds: pendingIds } : {}),
         ...(resolvedGroupName ? { groupName: resolvedGroupName } : {}),
-        ...(options?.testUrl ? { testUrl: options.testUrl } : {}),
+        ...(explicitTestUrl ? { testUrl: explicitTestUrl } : {}),
         ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
         ...(options?.concurrency !== undefined ? { concurrency: options.concurrency } : {}),
       });
@@ -407,7 +418,7 @@ export function useProxyLatency(source: ProxyCatalogSource | undefined): UseProx
         setProgress((prev) => (prev.batchId === batchId ? { ...prev, running: false } : prev));
       }
     }
-  }, [patchEntries, stopActiveBatch]);
+  }, [bumpNodeOpGen, patchEntries, stopActiveBatch]);
 
   const testSingleNode = useCallback(async (
     sourceId: string,
@@ -420,6 +431,11 @@ export function useProxyLatency(source: ProxyCatalogSource | undefined): UseProx
 
     const targetKey = latestKey.current;
     const startSourceGen = sourceGen.current;
+    const opGen = bumpNodeOpGen(nodeId);
+
+    if (!activeBatch.current) {
+      setErrorKey('');
+    }
 
     patchEntries(targetKey, (prev) => ({
       ...prev,
@@ -428,47 +444,47 @@ export function useProxyLatency(source: ProxyCatalogSource | undefined): UseProx
 
     try {
       await preflightCodexProxyEngine(true);
-      if (sourceGen.current !== startSourceGen) return null;
-
-      let entry: ProxyNodeLatencyEntry;
-      if (currentSource && currentSource.id === targetSourceId && currentSource.revision) {
-        const result = await measureProxyLatency(
-          safeRandomUuid(),
-          targetSourceId,
-          nodeId,
-          currentSource.revision,
-          options?.groupId,
-        );
-        entry = {
-          status: 'ok',
-          ms: Math.round(result.latencyMs),
-          error: null,
-          updatedAt: result.checkedAt ?? Date.now(),
-        };
-      } else {
-        const summary = await batchLatencyProxyCatalog({
-          sourceId: targetSourceId,
-          batchId: safeRandomUuid(),
-          nodeIds: [nodeId],
-          ...(options?.testUrl ? { testUrl: options.testUrl } : {}),
-          ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-          concurrency: 1,
-        });
-        const outcome = summary.results.find((item) => item.nodeId === nodeId);
-        entry = outcome
-          ? outcomeToLatencyEntry(outcome)
-          : { status: 'failed', ms: null, error: 'PROXY_PROBE_FAILED', updatedAt: Date.now() };
+      if (sourceGen.current !== startSourceGen || nodeOpGen.current.get(nodeId) !== opGen) {
+        return null;
       }
 
-      if (sourceGen.current !== startSourceGen) return null;
+      const resolvedGroupName =
+        options?.groupName ??
+        (options?.groupId && currentSource && currentSource.id === targetSourceId
+          ? currentSource.groups.find((g) => g.id === options.groupId)?.name
+          : undefined);
+
+      // Always route single-node latency checks through the warm pooled batch engine
+      // (same fast Mihomo controller pool used by "Test Group"), without cancelling
+      // any active batch, mutating batch progress, or bumping sortRevision mid-click.
+      const explicitTestUrl = options?.testUrl?.trim();
+      const summary = await batchLatencyProxyCatalog({
+        sourceId: targetSourceId,
+        batchId: safeRandomUuid(),
+        nodeIds: [nodeId],
+        ...(resolvedGroupName ? { groupName: resolvedGroupName } : {}),
+        ...(explicitTestUrl ? { testUrl: explicitTestUrl } : {}),
+        ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        concurrency: 1,
+      });
+      const outcome = summary.results.find((item) => item.nodeId === nodeId);
+      const entry: ProxyNodeLatencyEntry = outcome
+        ? outcomeToLatencyEntry(outcome)
+        : { status: 'failed', ms: null, error: 'PROXY_PROBE_FAILED', updatedAt: Date.now() };
+
+      if (sourceGen.current !== startSourceGen || nodeOpGen.current.get(nodeId) !== opGen) {
+        return null;
+      }
       patchEntries(targetKey, (prev) => ({
         ...prev,
         [nodeId]: entry,
       }));
       return entry;
     } catch (error) {
-      if (sourceGen.current !== startSourceGen) return null;
-      const code = String(error).replace(/^Error:\s*/, '');
+      if (sourceGen.current !== startSourceGen || nodeOpGen.current.get(nodeId) !== opGen) {
+        return null;
+      }
+      const code = String(error).replace(/^Error:\s*/, '').trim();
       const status = code.includes('TIMEOUT')
         ? 'timeout'
         : code.includes('UNSUPPORTED')
@@ -484,12 +500,12 @@ export function useProxyLatency(source: ProxyCatalogSource | undefined): UseProx
         ...prev,
         [nodeId]: entry,
       }));
-      if (proxyEnginePrerequisiteKey(error)) {
+      if (code !== 'CATALOG_CANCELLED' && code !== 'PROXY_PROBE_CANCELLED') {
         setErrorKey(catalogErrorKey(error));
       }
       return entry;
     }
-  }, [patchEntries]);
+  }, [bumpNodeOpGen, patchEntries]);
 
   const measure = useCallback((ids: string[], onlyStale = false, groupId?: string) => {
     const currentSource = latestSource.current;

@@ -193,17 +193,30 @@ pub(crate) async fn start_native_inspection(
     start_with_binary(binary, outbound).await
 }
 
+pub(crate) fn build_native_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(3))
+        .build()
+        .map_err(|_| "PROXY_STATUS_FAILED".into())
+}
+
 pub(crate) async fn native_request(
     controller: &EngineController,
     path: &str,
     body: Option<Value>,
 ) -> Result<Value, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|_| "PROXY_STATUS_FAILED")?;
+    let client = build_native_client()?;
+    native_request_with_client(&client, controller, path, body).await
+}
+
+pub(crate) async fn native_request_with_client(
+    client: &reqwest::Client,
+    controller: &EngineController,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
     let url = format!("{}/{path}", controller.endpoint);
     let request = if let Some(body) = body {
         client.put(url).json(&body)

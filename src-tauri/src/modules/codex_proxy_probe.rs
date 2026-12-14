@@ -85,6 +85,15 @@ fn request_error(error: &reqwest::Error) -> String {
         ) {
             return code.into();
         }
+        let lower = text.to_ascii_lowercase();
+        if lower.contains("timed out") || lower.contains("timeout") {
+            return if error.is_connect() {
+                "PROXY_CONNECT_TIMEOUT"
+            } else {
+                "PROXY_PROBE_TIMEOUT"
+            }
+            .into();
+        }
         source = current.source();
     }
     "PROXY_PROBE_FAILED".into()
@@ -279,31 +288,212 @@ async fn probe_input(input: String) -> Result<ProxyProbeResult, String> {
     result
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IpFormat {
+    JsonIp,
+    CloudflareTrace,
+    PlainText,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProbeEndpoint<'a> {
+    url: &'a str,
+    format: IpFormat,
+}
+
+const PRIMARY_ENDPOINTS: [ProbeEndpoint<'static>; 2] = [
+    ProbeEndpoint {
+        url: "https://api.ipify.org?format=json",
+        format: IpFormat::JsonIp,
+    },
+    ProbeEndpoint {
+        url: "https://1.1.1.1/cdn-cgi/trace",
+        format: IpFormat::CloudflareTrace,
+    },
+];
+
+const FALLBACK_ENDPOINTS: [ProbeEndpoint<'static>; 2] = [
+    ProbeEndpoint {
+        url: "https://api64.ipify.org?format=json",
+        format: IpFormat::JsonIp,
+    },
+    ProbeEndpoint {
+        url: "https://icanhazip.com",
+        format: IpFormat::PlainText,
+    },
+];
+
+fn is_fatal_proxy_error(code: &str) -> bool {
+    matches!(
+        code,
+        "PROXY_TLS_FAILED"
+            | "PROXY_HANDSHAKE_FAILED"
+            | "PROXY_INTERFACE_FAILED"
+            | "PROXY_UNSUPPORTED_PROTOCOL"
+            | "PROXY_CONNECTION_REFUSED"
+            | "PROXY_ECH_DNS"
+            | "PROXY_INVALID_URL"
+    )
+}
+
 /// Optional public-IP check through the selected proxy; it never changes a binding.
+/// Uses IPv4-first staggered multi-endpoint fallback so broken VPS IPv6 or a
+/// rate-limited/slow ipify endpoint never falsely fails a healthy proxy node.
 async fn probe_proxy_url(normalized: &str, protocol: String) -> Result<ProxyProbeResult, String> {
     let proxy = reqwest::Proxy::all(normalized).map_err(|_| "PROXY_INVALID_URL")?;
     let client = reqwest::Client::builder()
         .no_proxy()
         .proxy(proxy)
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(12))
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| "PROXY_PROBE_FAILED")?;
-    let started = Instant::now();
-    let ip = tokio::time::timeout(
-        Duration::from_secs(13),
-        query_ip(&client, "https://api64.ipify.org?format=json"),
-    ).await.map_err(|_| "PROXY_PROBE_TIMEOUT".to_string())??;
+    let (ip, latency_ms) = tokio::time::timeout(
+        Duration::from_secs(18),
+        probe_endpoints_with_fallback(
+            &client,
+            PRIMARY_ENDPOINTS,
+            FALLBACK_ENDPOINTS,
+            Duration::from_millis(1800),
+            Duration::from_secs(8),
+        ),
+    )
+    .await
+    .map_err(|_| "PROXY_PROBE_TIMEOUT".to_string())??;
     Ok(ProxyProbeResult {
         ip,
-        latency_ms: started.elapsed().as_millis() as u64,
+        latency_ms,
         checked_at: chrono::Utc::now().timestamp_millis(),
         protocol,
     })
 }
 
-async fn query_ip(client: &reqwest::Client, endpoint: &str) -> Result<String, String> {
+async fn probe_endpoints_with_fallback(
+    client: &reqwest::Client,
+    primary: [ProbeEndpoint<'_>; 2],
+    fallback: [ProbeEndpoint<'_>; 2],
+    stagger: Duration,
+    per_attempt_timeout: Duration,
+) -> Result<(String, u64), String> {
+    match race_endpoint_pair(client, primary[0], primary[1], stagger, per_attempt_timeout).await {
+        Ok(hit) => Ok(hit),
+        Err(primary_err) => {
+            if is_fatal_proxy_error(&primary_err) {
+                return Err(primary_err);
+            }
+            match race_endpoint_pair(
+                client,
+                fallback[0],
+                fallback[1],
+                stagger,
+                per_attempt_timeout,
+            )
+            .await
+            {
+                Ok(hit) => Ok(hit),
+                Err(fallback_err) => {
+                    if primary_err == "PROXY_PROBE_FAILED" && fallback_err != "PROXY_PROBE_FAILED" {
+                        Err(fallback_err)
+                    } else {
+                        Err(primary_err)
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn race_endpoint_pair(
+    client: &reqwest::Client,
+    first: ProbeEndpoint<'_>,
+    second: ProbeEndpoint<'_>,
+    stagger: Duration,
+    per_attempt_timeout: Duration,
+) -> Result<(String, u64), String> {
+    let fut1 = query_endpoint(client, first, per_attempt_timeout);
+    tokio::pin!(fut1);
+
+    let first_outcome = tokio::select! {
+        res = &mut fut1 => Some(res),
+        _ = tokio::time::sleep(stagger) => None,
+    };
+
+    if let Some(res1) = first_outcome {
+        match res1 {
+            Ok(hit) => return Ok(hit),
+            Err(err1) => {
+                if is_fatal_proxy_error(&err1) {
+                    return Err(err1);
+                }
+                return match query_endpoint(client, second, per_attempt_timeout).await {
+                    Ok(hit) => Ok(hit),
+                    Err(err2) => {
+                        if err1 == "PROXY_PROBE_FAILED" && err2 != "PROXY_PROBE_FAILED" {
+                            Err(err2)
+                        } else {
+                            Err(err1)
+                        }
+                    }
+                };
+            }
+        }
+    }
+
+    let fut2 = query_endpoint(client, second, per_attempt_timeout);
+    tokio::pin!(fut2);
+    let mut err1: Option<String> = None;
+    let mut err2: Option<String> = None;
+
+    loop {
+        tokio::select! {
+            res = &mut fut1, if err1.is_none() => match res {
+                Ok(hit) => return Ok(hit),
+                Err(e) => {
+                    err1 = Some(e);
+                    if err2.is_some() {
+                        break;
+                    }
+                }
+            },
+            res = &mut fut2, if err2.is_none() => match res {
+                Ok(hit) => return Ok(hit),
+                Err(e) => {
+                    err2 = Some(e);
+                    if err1.is_some() {
+                        break;
+                    }
+                }
+            },
+        }
+    }
+
+    let first_err = err1.unwrap_or_else(|| "PROXY_PROBE_FAILED".into());
+    let second_err = err2.unwrap_or_else(|| "PROXY_PROBE_FAILED".into());
+    if first_err == "PROXY_PROBE_FAILED" && second_err != "PROXY_PROBE_FAILED" {
+        Err(second_err)
+    } else {
+        Err(first_err)
+    }
+}
+
+async fn query_endpoint(
+    client: &reqwest::Client,
+    endpoint: ProbeEndpoint<'_>,
+    timeout: Duration,
+) -> Result<(String, u64), String> {
+    let started = Instant::now();
+    let ip = tokio::time::timeout(timeout, query_ip(client, endpoint.url, endpoint.format))
+        .await
+        .map_err(|_| "PROXY_PROBE_TIMEOUT".to_string())??;
+    Ok((ip, (started.elapsed().as_millis() as u64).max(1)))
+}
+
+async fn query_ip(
+    client: &reqwest::Client,
+    endpoint: &str,
+    format: IpFormat,
+) -> Result<String, String> {
     let mut response = client
         .get(endpoint)
         .send()
@@ -319,7 +509,15 @@ async fn query_ip(client: &reqwest::Client, endpoint: &str) -> Result<String, St
         }
         body.extend_from_slice(&chunk);
     }
-    parse_ip(&body)
+    parse_ip_for_format(&body, format)
+}
+
+fn parse_ip_for_format(body: &[u8], format: IpFormat) -> Result<String, String> {
+    match format {
+        IpFormat::JsonIp => parse_ip(body),
+        IpFormat::CloudflareTrace => parse_cloudflare_trace_ip(body),
+        IpFormat::PlainText => parse_plain_text_ip(body),
+    }
 }
 
 fn parse_ip(body: &[u8]) -> Result<String, String> {
@@ -329,7 +527,168 @@ fn parse_ip(body: &[u8]) -> Result<String, String> {
         .get("ip")
         .and_then(|ip| ip.as_str())
         .ok_or("PROXY_PROBE_RESPONSE")?;
-    ip.parse::<IpAddr>()
+    ip.trim()
+        .parse::<IpAddr>()
         .map(|ip| ip.to_string())
         .map_err(|_| "PROXY_PROBE_RESPONSE".into())
+}
+
+fn parse_cloudflare_trace_ip(body: &[u8]) -> Result<String, String> {
+    let text = std::str::from_utf8(body).map_err(|_| "PROXY_PROBE_RESPONSE")?;
+    let raw = text
+        .lines()
+        .find_map(|line| line.strip_prefix("ip="))
+        .ok_or("PROXY_PROBE_RESPONSE")?;
+    raw.trim()
+        .parse::<IpAddr>()
+        .map(|ip| ip.to_string())
+        .map_err(|_| "PROXY_PROBE_RESPONSE".into())
+}
+
+fn parse_plain_text_ip(body: &[u8]) -> Result<String, String> {
+    let text = std::str::from_utf8(body).map_err(|_| "PROXY_PROBE_RESPONSE")?;
+    text.trim()
+        .parse::<IpAddr>()
+        .map(|ip| ip.to_string())
+        .map_err(|_| "PROXY_PROBE_RESPONSE".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{http::StatusCode, routing::get, Router};
+
+    #[test]
+    fn parses_json_cloudflare_trace_and_plain_text_ips() {
+        assert_eq!(
+            parse_ip_for_format(br#"{"ip":"203.0.113.42"}"#, IpFormat::JsonIp).unwrap(),
+            "203.0.113.42"
+        );
+        assert_eq!(
+            parse_ip_for_format(
+                b"fl=123f45\nh=1.1.1.1\nip=198.51.100.7\nts=1700000000\n",
+                IpFormat::CloudflareTrace,
+            )
+            .unwrap(),
+            "198.51.100.7"
+        );
+        assert_eq!(
+            parse_ip_for_format(b"2001:db8::42\n", IpFormat::PlainText).unwrap(),
+            "2001:db8::42"
+        );
+        assert_eq!(
+            parse_ip_for_format(b"<html>not an ip</html>", IpFormat::PlainText).unwrap_err(),
+            "PROXY_PROBE_RESPONSE"
+        );
+        assert_eq!(
+            parse_ip_for_format(b"h=1.1.1.1\nloc=US\n", IpFormat::CloudflareTrace).unwrap_err(),
+            "PROXY_PROBE_RESPONSE"
+        );
+    }
+
+    #[tokio::test]
+    async fn staggered_probe_falls_back_when_primary_endpoint_hangs_or_fails() {
+        let app = Router::new()
+            .route(
+                "/hang",
+                get(|| async {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    (StatusCode::OK, r#"{"ip":"192.0.2.99"}"#)
+                }),
+            )
+            .route(
+                "/trace-ok",
+                get(|| async { (StatusCode::OK, "h=1.1.1.1\nip=203.0.113.9\n") }),
+            )
+            .route(
+                "/fail503",
+                get(|| async { (StatusCode::SERVICE_UNAVAILABLE, "unavailable") }),
+            )
+            .route(
+                "/plain-ok",
+                get(|| async { (StatusCode::OK, "198.51.100.55\n") }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("client");
+
+        // Primary #1 hangs -> staggered primary #2 rescues cleanly in <500ms!
+        let hang_url = format!("http://{addr}/hang");
+        let trace_url = format!("http://{addr}/trace-ok");
+        let fail_url = format!("http://{addr}/fail503");
+        let plain_url = format!("http://{addr}/plain-ok");
+
+        let started = Instant::now();
+        let (ip, latency_ms) = probe_endpoints_with_fallback(
+            &client,
+            [
+                ProbeEndpoint {
+                    url: &hang_url,
+                    format: IpFormat::JsonIp,
+                },
+                ProbeEndpoint {
+                    url: &trace_url,
+                    format: IpFormat::CloudflareTrace,
+                },
+            ],
+            [
+                ProbeEndpoint {
+                    url: &fail_url,
+                    format: IpFormat::JsonIp,
+                },
+                ProbeEndpoint {
+                    url: &plain_url,
+                    format: IpFormat::PlainText,
+                },
+            ],
+            Duration::from_millis(80),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("staggered primary #2 should rescue hanging primary #1");
+        assert_eq!(ip, "203.0.113.9");
+        assert!(latency_ms < 1000);
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Both primaries fail 503 -> fallback plain-text endpoint succeeds!
+        let (ip2, _) = probe_endpoints_with_fallback(
+            &client,
+            [
+                ProbeEndpoint {
+                    url: &fail_url,
+                    format: IpFormat::JsonIp,
+                },
+                ProbeEndpoint {
+                    url: &fail_url,
+                    format: IpFormat::CloudflareTrace,
+                },
+            ],
+            [
+                ProbeEndpoint {
+                    url: &fail_url,
+                    format: IpFormat::JsonIp,
+                },
+                ProbeEndpoint {
+                    url: &plain_url,
+                    format: IpFormat::PlainText,
+                },
+            ],
+            Duration::from_millis(50),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("fallback plain-text endpoint should succeed");
+        assert_eq!(ip2, "198.51.100.55");
+    }
 }

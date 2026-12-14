@@ -219,6 +219,8 @@ fn node_udp(node: &parser::ParsedNode) -> Option<bool> {
 fn latency_url(group: Option<&parser::ParsedGroup>) -> Result<String, String> {
     let raw = group
         .and_then(|group| group.url.as_deref())
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
         .unwrap_or(DEFAULT_LATENCY_URL);
     let url = url::Url::parse(raw).map_err(|_| "CATALOG_INVALID")?;
     if raw.len() > 2048
@@ -277,11 +279,18 @@ fn latency_target_url(
         let mut visited = HashSet::new();
         let mut pending = vec![group];
         let mut reachable = false;
+        let raw_node_name = node
+            .outbound
+            .as_ref()
+            .and_then(|v| v.get("name"))
+            .and_then(Value::as_str);
         while let Some(group) = pending.pop() {
             if !visited.insert(group.name.as_str()) {
                 continue;
             }
-            if group.members.contains(&node.name) {
+            if group.members.contains(&node.name)
+                || raw_node_name.is_some_and(|raw| group.members.iter().any(|m| m == raw))
+            {
                 reachable = true;
                 break;
             }
@@ -748,10 +757,14 @@ fn subscription_usage(headers: &reqwest::header::HeaderMap) -> Option<SourceUsag
 
 fn strip_profile_extension(name: &str) -> &str {
     for suffix in [".yaml", ".yml", ".txt", ".conf"] {
-        if name.len() > suffix.len()
-            && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        let Some(prefix_len) = name.len().checked_sub(suffix.len()) else {
+            continue;
+        };
+        if prefix_len > 0
+            && name.is_char_boundary(prefix_len)
+            && name[prefix_len..].eq_ignore_ascii_case(suffix)
         {
-            return &name[..name.len() - suffix.len()];
+            return &name[..prefix_len];
         }
     }
     name
@@ -2857,5 +2870,108 @@ mod catalog_upgrade_tests {
             .expect("enable auto_update");
         assert!(reenabled.sources[0].auto_update);
         assert_eq!(due_sources(&read(&path().unwrap()).unwrap().sources, now), vec![source_id]);
+    }
+
+    #[test]
+    fn strip_profile_extension_handles_chinese_emoji_and_short_names_without_panic() {
+        // Exact repro of live panic: "全局配置" is 12 UTF-8 bytes; 12 - 5 = 7 fell inside '配' (6..9).
+        assert_eq!(strip_profile_extension("全局配置"), "全局配置");
+        assert_eq!(strip_profile_extension("全局配置.yaml"), "全局配置");
+        assert_eq!(strip_profile_extension("全局配置.YAML"), "全局配置");
+        assert_eq!(strip_profile_extension("全局配置.yml"), "全局配置");
+        assert_eq!(strip_profile_extension("全局配置.txt"), "全局配置");
+        assert_eq!(strip_profile_extension("全局配置.conf"), "全局配置");
+        assert_eq!(strip_profile_extension("🇭🇰节点.yml"), "🇭🇰节点");
+        assert_eq!(strip_profile_extension("🇭🇰节点"), "🇭🇰节点");
+        assert_eq!(strip_profile_extension("配置"), "配置");
+        assert_eq!(strip_profile_extension(".yaml"), ".yaml");
+        assert_eq!(strip_profile_extension(""), "");
+        assert_eq!(strip_profile_extension("a.yaml"), "a");
+
+        assert_eq!(
+            suggested_name_from_path(Path::new(r"E:\Downloads\全局配置.yaml")).as_deref(),
+            Some("全局配置")
+        );
+        assert_eq!(
+            suggested_name_from_path(Path::new(r"E:\Downloads\🇭🇰节点.yml")).as_deref(),
+            Some("🇭🇰节点")
+        );
+    }
+
+    #[tokio::test]
+    async fn preview_local_file_chinese_global_config_succeeds_without_utf8_panic() {
+        let fixture = TestDataDir::new();
+        let file_path = fixture.root.path().join("全局配置.yaml");
+        let yaml = r#"
+proxy-providers:
+  Airport_01:
+    type: http
+    url: https://provider1.invalid/sub
+    path: ./providers/p1.yaml
+proxy-groups:
+  - name: "𝑭𝑰𝑵𝑨𝑳"
+    type: select
+    use: [Airport_01]
+"#;
+        fs::write(&file_path, yaml).expect("write chinese yaml");
+
+        let preview = preview_local_file(file_path.to_string_lossy().into_owned())
+            .await
+            .expect("preview chinese yaml must not panic");
+        assert!(preview.native_profile);
+        assert_eq!(preview.pending_providers, 1);
+        assert_eq!(preview.suggested_name.as_deref(), Some("全局配置"));
+    }
+
+    #[test]
+    fn latency_target_url_treats_empty_mihomo_selector_test_url_as_default_and_matches_provider_aliases() {
+        let catalog = ParsedCatalog {
+            native: None,
+            nodes: vec![
+                parser::ParsedNode {
+                    id: "n-1".into(),
+                    name: "🇭🇰 HK 01".into(),
+                    protocol: "vless".into(),
+                    outbound: Some(serde_json::json!({
+                        "type": "mihomo-profile-ref",
+                        "name": "🇭🇰 HK 01",
+                        "provider": null
+                    })),
+                    error: None,
+                },
+                parser::ParsedNode {
+                    id: "n-2".into(),
+                    name: "Shared Node (Provider_02)".into(),
+                    protocol: "anytls".into(),
+                    outbound: Some(serde_json::json!({
+                        "type": "mihomo-profile-ref",
+                        "name": "Shared Node",
+                        "provider": "Provider_02"
+                    })),
+                    error: None,
+                },
+            ],
+            groups: vec![parser::ParsedGroup {
+                id: "g-select".into(),
+                name: "良心云".into(),
+                kind: "select".into(),
+                members: vec!["🇭🇰 HK 01".into(), "Shared Node".into()],
+                // Repro of live Mihomo `/proxies` returning `"testUrl": ""` on Selector groups.
+                url: Some(String::new()),
+                interval: None,
+                tolerance: None,
+                error: None,
+                native: None,
+            }],
+        };
+
+        assert_eq!(
+            latency_target_url(&catalog, "n-1", Some("g-select")).unwrap(),
+            DEFAULT_LATENCY_URL
+        );
+        assert_eq!(
+            latency_target_url(&catalog, "n-2", Some("g-select")).unwrap(),
+            DEFAULT_LATENCY_URL
+        );
     }
 }
