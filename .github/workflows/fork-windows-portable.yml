@@ -1,0 +1,565 @@
+name: Fork Windows x64 Portable
+
+run-name: "Fork Windows x64 Portable · ${{ github.ref_name }}"
+
+on:
+  push:
+    tags:
+      - "v*-proxy*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Optional GitHub Release tag (default: v<version>-proxy-refactor)"
+        required: false
+        type: string
+        default: ""
+      publish_release:
+        description: "Create or update GitHub Release with portable ZIP and SHA-256"
+        required: false
+        type: boolean
+        default: true
+      fast_build:
+        description: "Use faster release profile (opt-level=1, codegen-units=64) instead of full opt-level=3"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: fork-windows-portable-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release != true }}
+
+env:
+  CARGO_TERM_COLOR: always
+  WINDOWS_TARGET: x86_64-pc-windows-msvc
+
+jobs:
+  build-windows-portable:
+    name: "Build Windows x64 Portable"
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+
+      - name: "Resolve release metadata"
+        id: meta
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          GIT_REF: ${{ github.ref }}
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          INPUT_FAST_BUILD: ${{ inputs.fast_build }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          $pkg = Get-Content -LiteralPath "package.json" -Raw | ConvertFrom-Json
+          $version = [string]$pkg.version
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "Failed to read version from package.json"
+          }
+
+          $mihomoVersion = "1.19.33"
+          if (Test-Path -LiteralPath "sidecars/mihomo/upstream-assets.json") {
+            $mihomoManifest = Get-Content -LiteralPath "sidecars/mihomo/upstream-assets.json" -Raw | ConvertFrom-Json
+            if (-not [string]::IsNullOrWhiteSpace([string]$mihomoManifest.version)) {
+              $mihomoVersion = [string]$mihomoManifest.version
+            }
+          }
+
+          if ($env:EVENT_NAME -eq 'push' -and $env:GIT_REF.StartsWith('refs/tags/')) {
+            $releaseTag = $env:REF_NAME.Trim()
+            $publishRelease = 'true'
+            $fastBuild = 'false'
+          } else {
+            $trimmedInputTag = if ($null -ne $env:INPUT_TAG_NAME) { $env:INPUT_TAG_NAME.Trim() } else { '' }
+            $releaseTag = if ($trimmedInputTag.Length -gt 0) { $trimmedInputTag } else { "v$version-proxy-refactor" }
+            $publishRelease = if ($env:INPUT_PUBLISH_RELEASE -eq 'false') { 'false' } else { 'true' }
+            $fastBuild = if ($env:INPUT_FAST_BUILD -eq 'true') { 'true' } else { 'false' }
+          }
+
+          if ($releaseTag -notmatch '^[A-Za-z0-9._-]+$') {
+            throw "Invalid release tag name: '$releaseTag'"
+          }
+
+          $artifactLabel = $releaseTag -replace '^v', ''
+          $archiveBase = "Cockpit-Tools-$artifactLabel-win-x64-portable"
+          $shortSha = (git rev-parse --short HEAD).Trim()
+
+          @(
+            "version=$version"
+            "mihomo_version=$mihomoVersion"
+            "release_tag=$releaseTag"
+            "publish_release=$publishRelease"
+            "fast_build=$fastBuild"
+            "artifact_label=$artifactLabel"
+            "archive_base=$archiveBase"
+            "short_sha=$shortSha"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+          Write-Host "Version:         $version"
+          Write-Host "Release Tag:     $releaseTag"
+          Write-Host "Archive Base:    $archiveBase"
+          Write-Host "Publish Release: $publishRelease"
+          Write-Host "Fast Build:      $fastBuild"
+          Write-Host "Short SHA:       $shortSha"
+
+      - name: "Set up Node.js"
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: "Set up Rust toolchain"
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: "Cache Cargo dependencies"
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          shared-key: fork-win-portable-v1-${{ steps.meta.outputs.fast_build == 'true' && 'fast' || 'release' }}
+          cache-workspace-crates: "false"
+          save-if: "true"
+
+      - name: "Install, verify, and build production frontend"
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --prefer-offline --no-audit --no-fund
+          npm run sync-version
+          node scripts/check_locales.cjs
+          rm -f locale-check-report.md
+          npm run typecheck
+          npm run build
+
+      - name: "Build Windows x64 release binaries"
+        shell: bash
+        env:
+          CI: "true"
+          FAST_BUILD: ${{ steps.meta.outputs.fast_build }}
+        run: |
+          set -euo pipefail
+          mkdir -p .tmp
+          cat > .tmp/tauri.fork-portable.conf.json <<'EOF'
+          {
+            "build": {
+              "beforeBuildCommand": "node scripts/prepare-tauri.cjs"
+            },
+            "bundle": {
+              "active": false,
+              "createUpdaterArtifacts": false
+            }
+          }
+          EOF
+
+          if [ "${FAST_BUILD}" = "true" ]; then
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=1
+            export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=64
+            echo "Building with fast release profile (opt-level=1, codegen-units=64)"
+          else
+            echo "Building with full release profile (default opt-level=3)"
+          fi
+
+          node scripts/tauri.cjs build \
+            --ci \
+            --no-bundle \
+            --target "${WINDOWS_TARGET}" \
+            --config .tmp/tauri.fork-portable.conf.json
+
+          cargo build --locked --release --package cockpit-cli --target "${WINDOWS_TARGET}"
+
+      - name: "Stage portable directory, ZIP archive, and SHA-256"
+        id: package
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          MIHOMO_VERSION: ${{ steps.meta.outputs.mihomo_version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          ARCHIVE_BASE: ${{ steps.meta.outputs.archive_base }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          FAST_BUILD: ${{ steps.meta.outputs.fast_build }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+
+          $repoRoot = (Get-Location).Path
+          $releaseDir = Join-Path $repoRoot "target/$env:WINDOWS_TARGET/release"
+          $stagingRoot = Join-Path $repoRoot ".tmp/portable-staging"
+          $stageDir = Join-Path $stagingRoot $env:ARCHIVE_BASE
+          $assetsDir = Join-Path $repoRoot "release-assets"
+
+          if (Test-Path -LiteralPath $stagingRoot) {
+            Remove-Item -LiteralPath $stagingRoot -Recurse -Force
+          }
+          if (Test-Path -LiteralPath $assetsDir) {
+            Remove-Item -LiteralPath $assetsDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $assetsDir -Force | Out-Null
+
+          $exeCandidates = @(
+            'cockpit-tools.exe',
+            'cockpit_tools.exe',
+            'Cockpit Tools.exe',
+            'Cockpit.Tools.exe'
+          ) | ForEach-Object { Join-Path $releaseDir $_ }
+          $sourceExe = $exeCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $sourceExe) {
+            throw "Main Windows executable not found in $releaseDir"
+          }
+
+          $sourceCli = Join-Path $releaseDir 'cockpit-cli.exe'
+          if (-not (Test-Path -LiteralPath $sourceCli -PathType Leaf)) {
+            throw "Bundled CLI executable not found at $sourceCli"
+          }
+
+          $destExe = Join-Path $stageDir 'cockpit-tools.exe'
+          $destCli = Join-Path $stageDir 'cockpit-cli-bundled.exe'
+          Copy-Item -LiteralPath $sourceExe -Destination $destExe -Force
+          Copy-Item -LiteralPath $sourceCli -Destination $destCli -Force
+
+          # Include any runtime loader DLLs emitted beside the executable (e.g. WebView2Loader.dll)
+          Get-ChildItem -LiteralPath $releaseDir -File -Filter '*.dll' | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stageDir $_.Name) -Force
+          }
+
+          # Copy every runtime resource declared in src-tauri/tauri.conf.json into the
+          # portable root (Windows Tauri resource_dir() resolves to the executable directory).
+          $tauriDir = Join-Path $repoRoot 'src-tauri'
+          $tauriConf = Get-Content -LiteralPath (Join-Path $tauriDir 'tauri.conf.json') -Raw | ConvertFrom-Json
+          $resources = $tauriConf.bundle.resources
+          $copiedResources = 0
+          if ($null -ne $resources) {
+            if ($resources -is [System.Array]) {
+              foreach ($rel in $resources) {
+                $srcPath = [System.IO.Path]::GetFullPath((Join-Path $tauriDir ([string]$rel)))
+                if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) {
+                  throw "Missing Tauri resource file: $srcPath"
+                }
+                $destPath = Join-Path $stageDir ([System.IO.Path]::GetFileName($srcPath))
+                Copy-Item -LiteralPath $srcPath -Destination $destPath -Force
+                $copiedResources += 1
+              }
+            } else {
+              foreach ($prop in $resources.PSObject.Properties) {
+                $srcPath = [System.IO.Path]::GetFullPath((Join-Path $tauriDir $prop.Name))
+                if (-not (Test-Path -LiteralPath $srcPath -PathType Leaf)) {
+                  throw "Missing Tauri resource file: $srcPath (mapped to $($prop.Value))"
+                }
+                $destPath = Join-Path $stageDir $prop.Value
+                $destParent = Split-Path -Path $destPath -Parent
+                if (-not (Test-Path -LiteralPath $destParent)) {
+                  New-Item -ItemType Directory -Path $destParent -Force | Out-Null
+                }
+                Copy-Item -LiteralPath $srcPath -Destination $destPath -Force
+                $copiedResources += 1
+              }
+            }
+          }
+          Write-Host "Copied $copiedResources Tauri runtime resources."
+
+          # Isolated portable launcher (pure ASCII, CRLF, no BOM for cmd.exe safety)
+          $batLines = @(
+            '@echo off'
+            'setlocal'
+            'set "PORTABLE_ROOT=%~dp0"'
+            'if "%PORTABLE_ROOT:~-1%"=="\" set "PORTABLE_ROOT=%PORTABLE_ROOT:~0,-1%"'
+            'set "COCKPIT_TOOLS_DATA_DIR=%PORTABLE_ROOT%\data"'
+            'if not exist "%COCKPIT_TOOLS_DATA_DIR%" mkdir "%COCKPIT_TOOLS_DATA_DIR%"'
+            'start "" "%PORTABLE_ROOT%\cockpit-tools.exe" %*'
+            'endlocal'
+          )
+          [System.IO.File]::WriteAllText(
+            (Join-Path $stageDir 'Start-Portable.bat'),
+            ($batLines -join "`r`n") + "`r`n",
+            $utf8NoBom
+          )
+
+          $buildModeNote = if ($env:FAST_BUILD -eq 'true') { 'fast release (opt-level=1)' } else { 'full release (opt-level=3)' }
+          $readmeLines = @(
+            "Cockpit Tools $env:RELEASE_TAG (Windows x64 Portable)"
+            "======================================================================"
+            ""
+            "Build Info"
+            "- Version: $env:VERSION ($env:RELEASE_TAG)"
+            "- Commit:  $env:SHORT_SHA"
+            "- Profile: $buildModeNote"
+            ""
+            "Requirements"
+            "- Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime."
+            ""
+            "Usage"
+            "- Standard Mode:"
+            "  Extract this archive and run cockpit-tools.exe."
+            "  Accounts and settings are stored in %USERPROFILE%\.cockpit_tools."
+            "  Close any existing Cockpit Tools instance first (single-instance lock)."
+            ""
+            "- Isolated Portable Data Mode:"
+            "  Run Start-Portable.bat to set COCKPIT_TOOLS_DATA_DIR=<folder>\data"
+            "  so accounts, proxy catalog, settings, and managed instances stay inside"
+            "  this portable folder."
+            ""
+            "Proxy Engine (Mihomo)"
+            "- mihomo.exe is intentionally not pre-bundled (distributionApproved: false)."
+            "- Use the in-app Install Proxy Engine button in Proxy Resources (downloads"
+            "  and SHA-256 verifies pinned official Mihomo v$env:MIHOMO_VERSION), or place"
+            "  mihomo.exe at proxy-engine\mihomo.exe beside cockpit-tools.exe."
+          )
+          [System.IO.File]::WriteAllText(
+            (Join-Path $stageDir 'README-PORTABLE.txt'),
+            ($readmeLines -join "`r`n") + "`r`n",
+            $utf8NoBom
+          )
+
+          $zipName = "$env:ARCHIVE_BASE.zip"
+          $shaName = "$zipName.sha256"
+          $zipPath = Join-Path $assetsDir $zipName
+          $shaPath = Join-Path $assetsDir $shaName
+
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $stageDir,
+            $zipPath,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $true
+          )
+
+          $zipSha = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeSha = (Get-FileHash -LiteralPath $destExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipMib = [Math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)
+          $exeMib = [Math]::Round((Get-Item -LiteralPath $destExe).Length / 1MB, 2)
+
+          [System.IO.File]::WriteAllText($shaPath, "$zipSha  $zipName`n", $utf8NoBom)
+
+          @(
+            "stage_dir=$stageDir"
+            "zip_name=$zipName"
+            "sha_name=$shaName"
+            "zip_path=$zipPath"
+            "sha_path=$shaPath"
+            "zip_sha256=$zipSha"
+            "exe_sha256=$exeSha"
+            "zip_mib=$zipMib"
+            "exe_mib=$exeMib"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+          Write-Host "Packaged $zipName ($zipMib MiB, SHA-256: $zipSha)"
+          Write-Host "Main EXE cockpit-tools.exe ($exeMib MiB, SHA-256: $exeSha)"
+
+      - name: "Smoke-verify portable binaries, embedded frontend, and ZIP archive"
+        shell: pwsh
+        env:
+          STAGE_DIR: ${{ steps.package.outputs.stage_dir }}
+          ZIP_PATH: ${{ steps.package.outputs.zip_path }}
+          SHA_PATH: ${{ steps.package.outputs.sha_path }}
+          ARCHIVE_BASE: ${{ steps.meta.outputs.archive_base }}
+        run: |
+          Set-StrictMode -Version Latest
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+          $exePath = Join-Path $env:STAGE_DIR 'cockpit-tools.exe'
+          $cliPath = Join-Path $env:STAGE_DIR 'cockpit-cli-bundled.exe'
+
+          if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
+            throw "Staged cockpit-tools.exe is missing"
+          }
+          $exeSize = (Get-Item -LiteralPath $exePath).Length
+          if ($exeSize -lt 10MB) {
+            throw "cockpit-tools.exe is unexpectedly small ($exeSize bytes)"
+          }
+
+          # Boundary-safe byte scan matching scripts/release/verify-embedded-frontend.ps1
+          $needle = 'assets/index-'
+          $markerFound = $false
+          $stream = [System.IO.File]::OpenRead($exePath)
+          try {
+            $buffer = [byte[]]::new(1048576)
+            $tail = ''
+            while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+              $chunk = $tail + [System.Text.Encoding]::ASCII.GetString($buffer, 0, $count)
+              if ($chunk.IndexOf($needle, [System.StringComparison]::Ordinal) -ge 0) {
+                $markerFound = $true
+                break
+              }
+              $tail = $chunk.Substring([Math]::Max(0, $chunk.Length - $needle.Length + 1))
+            }
+          } finally {
+            $stream.Dispose()
+          }
+          if (-not $markerFound) {
+            throw "cockpit-tools.exe does not contain embedded frontend marker '$needle'"
+          }
+          Write-Host "Verified embedded frontend marker '$needle' in cockpit-tools.exe ($exeSize bytes)"
+
+          if (-not (Test-Path -LiteralPath $cliPath -PathType Leaf)) {
+            throw "Staged cockpit-cli-bundled.exe is missing"
+          }
+          $cliVersionOut = (& $cliPath --version | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($cliVersionOut)) {
+            throw "cockpit-cli-bundled.exe --version returned empty output"
+          }
+          Write-Host "Verified CLI smoke check: $cliVersionOut"
+
+          foreach ($relPath in @(
+            'Start-Portable.bat',
+            'README-PORTABLE.txt',
+            'scripts/claude-desktop-auth-helper.cjs'
+          )) {
+            $full = Join-Path $env:STAGE_DIR $relPath
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+              throw "Required portable file missing: $relPath"
+            }
+          }
+
+          if (-not (Test-Path -LiteralPath $env:ZIP_PATH -PathType Leaf)) {
+            throw "Portable ZIP missing at $env:ZIP_PATH"
+          }
+          $zipSize = (Get-Item -LiteralPath $env:ZIP_PATH).Length
+          if ($zipSize -lt 5MB) {
+            throw "Portable ZIP is unexpectedly small ($zipSize bytes)"
+          }
+
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($env:ZIP_PATH)
+          try {
+            $entries = $archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }
+            foreach ($expected in @(
+              "$env:ARCHIVE_BASE/cockpit-tools.exe",
+              "$env:ARCHIVE_BASE/cockpit-cli-bundled.exe",
+              "$env:ARCHIVE_BASE/Start-Portable.bat",
+              "$env:ARCHIVE_BASE/README-PORTABLE.txt",
+              "$env:ARCHIVE_BASE/scripts/claude-desktop-auth-helper.cjs"
+            )) {
+              if ($entries -notcontains $expected) {
+                throw "ZIP archive missing expected entry: $expected"
+              }
+            }
+            Write-Host "Verified ZIP integrity: $($archive.Entries.Count) entries ($zipSize bytes)"
+          } finally {
+            $archive.Dispose()
+          }
+
+          $shaLine = (Get-Content -LiteralPath $env:SHA_PATH -Raw).Trim()
+          $actualSha = (Get-FileHash -LiteralPath $env:ZIP_PATH -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expectedLine = "$actualSha  $([System.IO.Path]::GetFileName($env:ZIP_PATH))"
+          if ($shaLine -ne $expectedLine) {
+            throw "SHA-256 file mismatch. Expected '$expectedLine', got '$shaLine'"
+          }
+          Write-Host "Verified SHA-256 checksum file: $shaLine"
+
+      - name: "Upload portable build artifact"
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.archive_base }}
+          retention-days: 14
+          if-no-files-found: error
+          path: release-assets
+
+      - name: "Publish or update GitHub Release"
+        if: steps.meta.outputs.publish_release == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          MIHOMO_VERSION: ${{ steps.meta.outputs.mihomo_version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          FAST_BUILD: ${{ steps.meta.outputs.fast_build }}
+          ZIP_NAME: ${{ steps.package.outputs.zip_name }}
+          SHA_NAME: ${{ steps.package.outputs.sha_name }}
+          ZIP_SHA256: ${{ steps.package.outputs.zip_sha256 }}
+          EXE_SHA256: ${{ steps.package.outputs.exe_sha256 }}
+          ZIP_MIB: ${{ steps.package.outputs.zip_mib }}
+          EXE_MIB: ${{ steps.package.outputs.exe_mib }}
+        run: |
+          set -euo pipefail
+          TITLE="Cockpit Tools v${VERSION} Proxy Refactor (Windows x64 Portable)"
+          PROFILE_LABEL="full release (opt-level=3)"
+          if [ "${FAST_BUILD}" = "true" ]; then
+            PROFILE_LABEL="fast release (opt-level=1, codegen-units=64)"
+          fi
+
+          mkdir -p .tmp
+          cat > .tmp/fork-release-notes.md <<EOF
+          Windows x64 portable release built via GitHub Actions from branch \`refactor/proxy-system\` (\`${SHORT_SHA}\`, based on \`v${VERSION}\`, ${PROFILE_LABEL}).
+
+          ## Highlights (FlClash-Grade Proxy System Refactor)
+          - **Pooled Batch Latency Core & Streaming UI**: High-concurrency Mihomo latency worker pool with live streaming latency badges, color coding, sorting, and empty \`testUrl\` fallback handling.
+          - **Tolerant Parser & Local File Import**: Supports Clash/Mihomo YAML profiles (including YAML preprocessing, Clash Verge compatibility, and non-ASCII / Chinese filenames) plus share-link lists via local file picker & preview.
+          - **FlClash-Style Account Proxy Selector Drawer**: Unified per-account proxy selector drawer across Codex, Antigravity, and platform account dialogs with search, node group switching, and batch binding.
+          - **Windows TUN Coexistence & Egress Diagnostics**: Detects active system TUN adapters (e.g. FlClash / Clash Verge) with an in-app TUN status banner, smart bypass/coexistence guidance, and IPv4/IPv6 egress probe hardening.
+
+          ## Usage (Windows x64 Portable)
+          - **Requirements**: Windows 10/11 (x64) with Microsoft Edge WebView2 Runtime.
+          - **Standard Mode**: Extract the ZIP and run \`cockpit-tools.exe\` (uses \`%USERPROFILE%\.cockpit_tools\`; close any existing Cockpit Tools instance first due to single-instance lock).
+          - **Isolated Portable Data Mode**: Run \`Start-Portable.bat\` (sets \`COCKPIT_TOOLS_DATA_DIR=<folder>\data\` so accounts, proxy catalog, settings, and managed instances stay inside the portable folder).
+          - **Proxy Engine (Mihomo)**: \`mihomo.exe\` is intentionally not pre-bundled (\`distributionApproved: false\`). Use the built-in one-click **Install Proxy Engine** button in Proxy Resources (downloads & SHA-256 verifies pinned official Mihomo \`v${MIHOMO_VERSION}\`), or place \`mihomo.exe\` in \`proxy-engine\mihomo.exe\` next to \`cockpit-tools.exe\`.
+
+          ## Checksums (SHA-256)
+          - \`${ZIP_NAME}\`: \`${ZIP_SHA256}\` (${ZIP_MIB} MiB)
+          - \`cockpit-tools.exe\` (embedded frontend verified): \`${EXE_SHA256}\` (${EXE_MIB} MiB)
+          EOF
+
+          ZIP_FILE="release-assets/${ZIP_NAME}"
+          SHA_FILE="release-assets/${SHA_NAME}"
+
+          if gh release view "${RELEASE_TAG}" > /dev/null 2>&1; then
+            echo "Updating existing release ${RELEASE_TAG}..."
+            gh release upload "${RELEASE_TAG}" "${ZIP_FILE}" "${SHA_FILE}" --clobber
+            gh release edit "${RELEASE_TAG}" --title "${TITLE}" --notes-file .tmp/fork-release-notes.md
+          else
+            echo "Creating new release ${RELEASE_TAG}..."
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+              gh release create "${RELEASE_TAG}" "${ZIP_FILE}" "${SHA_FILE}" \
+                --target "${GITHUB_SHA}" \
+                --title "${TITLE}" \
+                --notes-file .tmp/fork-release-notes.md
+            else
+              gh release create "${RELEASE_TAG}" "${ZIP_FILE}" "${SHA_FILE}" \
+                --title "${TITLE}" \
+                --notes-file .tmp/fork-release-notes.md
+            fi
+          fi
+
+      - name: "Publish workflow summary"
+        if: always()
+        shell: bash
+        env:
+          JOB_STATUS: ${{ job.status }}
+          RELEASE_TAG: ${{ steps.meta.outputs.release_tag }}
+          PUBLISH_RELEASE: ${{ steps.meta.outputs.publish_release }}
+          FAST_BUILD: ${{ steps.meta.outputs.fast_build }}
+          ZIP_NAME: ${{ steps.package.outputs.zip_name }}
+          ZIP_SHA256: ${{ steps.package.outputs.zip_sha256 }}
+          ZIP_MIB: ${{ steps.package.outputs.zip_mib }}
+          EXE_SHA256: ${{ steps.package.outputs.exe_sha256 }}
+          EXE_MIB: ${{ steps.package.outputs.exe_mib }}
+        run: |
+          {
+            echo "### Windows x64 Portable Build"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            printf '| Status | `%s` |\n' "${JOB_STATUS}"
+            printf '| Release Tag | `%s` |\n' "${RELEASE_TAG:-n/a}"
+            printf '| Publish Release | `%s` |\n' "${PUBLISH_RELEASE:-n/a}"
+            printf '| Fast Build | `%s` |\n' "${FAST_BUILD:-false}"
+            if [ -n "${ZIP_NAME:-}" ]; then
+              printf '| Portable ZIP | `%s` (%s MiB) |\n' "${ZIP_NAME}" "${ZIP_MIB}"
+              printf '| ZIP SHA-256 | `%s` |\n' "${ZIP_SHA256}"
+              printf '| EXE SHA-256 | `%s` (%s MiB) |\n' "${EXE_SHA256}" "${EXE_MIB}"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
