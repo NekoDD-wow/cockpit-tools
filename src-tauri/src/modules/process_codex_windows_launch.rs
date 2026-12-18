@@ -55,12 +55,46 @@ fn codex_package_hint_from_manifest(path: &Path, text: &str) -> Option<CodexRegi
 }
 
 #[cfg(target_os = "windows")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CodexManifestApplication {
+    app_id: String,
+    executable: String,
+    has_params: bool,
+}
+
+/// Disambiguate Store manifests that register secondary launchers (e.g.
+/// `Id="Skydive"` with `uap10:Parameters="--open-skydive"`) pointing to the
+/// same `ChatGPT.exe` binary as the primary GUI application.
+#[cfg(target_os = "windows")]
+fn disambiguate_codex_manifest_applications(
+    matches: Vec<CodexManifestApplication>,
+) -> Option<CodexManifestApplication> {
+    if matches.len() == 1 {
+        return matches.into_iter().next();
+    }
+    if matches.is_empty() {
+        return None;
+    }
+    let mut primary = matches
+        .iter()
+        .filter(|entry| entry.app_id.trim().eq_ignore_ascii_case("App"));
+    if let (Some(first), None) = (primary.next(), primary.next()) {
+        return Some(first.clone());
+    }
+    let mut without_params = matches.iter().filter(|entry| !entry.has_params);
+    if let (Some(first), None) = (without_params.next(), without_params.next()) {
+        return Some(first.clone());
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
 fn codex_manifest_app_id(root: &Path, path: &Path, text: &str) -> Option<String> {
     use quick_xml::{events::Event, Reader};
     let root = root.to_string_lossy();
     let expected = normalized_windows_path_text(path);
     let mut reader = Reader::from_str(text);
-    let mut matched = None;
+    let mut matches = Vec::new();
     loop {
         match reader.read_event().ok()? {
             Event::Start(element) | Event::Empty(element)
@@ -68,13 +102,18 @@ fn codex_manifest_app_id(root: &Path, path: &Path, text: &str) -> Option<String>
             {
                 let mut id = None;
                 let mut executable = None;
+                let mut has_params = false;
                 for attribute in element.attributes() {
                     let attribute = attribute.ok()?;
                     let value = attribute.decode_and_unescape_value(reader.decoder()).ok()?;
-                    match attribute.key.as_ref() {
-                        b"Id" => id = Some(value.into_owned()),
-                        b"Executable" => executable = Some(value.into_owned()),
-                        _ => {}
+                    if attribute.key.as_ref() == b"Id" {
+                        id = Some(value.into_owned());
+                    } else if attribute.key.as_ref() == b"Executable" {
+                        executable = Some(value.into_owned());
+                    } else if attribute.key.local_name().as_ref() == b"Parameters"
+                        && !value.trim().is_empty()
+                    {
+                        has_params = true;
                     }
                 }
                 if let (Some(app_id), Some(relative)) = (id, executable) {
@@ -90,14 +129,18 @@ fn codex_manifest_app_id(root: &Path, path: &Path, text: &str) -> Option<String>
                         && is_chatgpt_store_gui_exe(&candidate)
                         && !app_id.trim().is_empty()
                     {
-                        if matched.is_some() {
-                            return None;
-                        }
-                        matched = Some(app_id);
+                        matches.push(CodexManifestApplication {
+                            app_id,
+                            executable: relative,
+                            has_params,
+                        });
                     }
                 }
             }
-            Event::Eof => return matched,
+            Event::Eof => {
+                return disambiguate_codex_manifest_applications(matches)
+                    .map(|entry| entry.app_id)
+            }
             _ => {}
         }
     }
@@ -221,13 +264,28 @@ foreach ($pkg in $packages) {{
     $isTarget = $candidate -ieq $target
     $isUpdatedGui = $storeFamily -and $pkg.PackageFamilyName -ieq $storeFamily -and [IO.Path]::GetFileName($candidate) -ieq 'ChatGPT.exe'
     if (($isTarget -or $isUpdatedGui) -and (Test-Path -LiteralPath $candidate -PathType Leaf) -and $application.Id) {{
-      $matches += [PSCustomObject]@{{ family_name = [string]$pkg.PackageFamilyName; app_id = [string]$application.Id; executable = $candidate }}
+      $hasParams = @($application.Attributes | Where-Object {{ $_.LocalName -eq 'Parameters' -and -not [string]::IsNullOrWhiteSpace([string]$_.Value) }}).Count -gt 0
+      $matches += [PSCustomObject]@{{ family_name = [string]$pkg.PackageFamilyName; app_id = [string]$application.Id; executable = $candidate; has_params = $hasParams }}
     }}
   }}
   if ($matches.Count -gt 0) {{ break }}
 }}
+if ($matches.Count -gt 1) {{
+  $primary = @($matches | Where-Object {{ $_.app_id -ieq 'App' }})
+  if ($primary.Count -eq 1) {{
+    $matches = $primary
+  }} else {{
+    $noParams = @($matches | Where-Object {{ -not $_.has_params }})
+    if ($noParams.Count -eq 1) {{
+      $matches = $noParams
+    }}
+  }}
+}}
 if ($matches.Count -gt 1) {{ throw 'Ambiguous registered Codex GUI applications' }}
-if ($matches.Count -eq 1) {{ $payload = $matches[0] | ConvertTo-Json -Compress }} else {{ $payload = 'null' }}
+if ($matches.Count -eq 1) {{
+  $selected = $matches[0]
+  $payload = [PSCustomObject]@{{ family_name = $selected.family_name; app_id = $selected.app_id; executable = $selected.executable }} | ConvertTo-Json -Compress
+}} else {{ $payload = 'null' }}
 Write-Output ('{result_prefix}' + $payload)"#,
         exe = escape_powershell_single_quoted(&launch_path.to_string_lossy()),
         result_prefix = CODEX_REGISTRATION_RESULT_PREFIX,
@@ -742,4 +800,267 @@ fn launch_windows_codex_managed_instance(
     Err(format!("CODEX_START_CONFIRMATION_UNCERTAIN:{}", serde_json::json!({
         "beforePids": before, "reason": last_error
     })))
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod codex_windows_launch_disambiguation_tests {
+    use super::*;
+
+    const SAMPLE_INSTALL_ROOT: &str =
+        r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0";
+    const SAMPLE_GUI_EXE: &str =
+        r"C:\Program Files\WindowsApps\OpenAI.Codex_26.1215.4371.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe";
+
+    const DUAL_APP_AND_SKYDIVE_MANIFEST: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">
+  <Applications>
+    <Application Id="App" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication" />
+    <Application Id="Skydive" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--open-skydive" />
+    <Application Id="CodexChromeNativeHost" Executable="app\resources\plugins\extension-host.exe" EntryPoint="Windows.FullTrustApplication" />
+    <Application Id="CodexCoreCommandRunner" Executable="app/resources/codex-command-runner.exe" EntryPoint="Windows.FullTrustApplication" />
+  </Applications>
+</Package>"#;
+
+    #[test]
+    fn codex_manifest_disambiguates_primary_app_from_skydive() {
+        let root = Path::new(SAMPLE_INSTALL_ROOT);
+        let exe = Path::new(SAMPLE_GUI_EXE);
+
+        assert_eq!(
+            codex_manifest_app_id(root, exe, DUAL_APP_AND_SKYDIVE_MANIFEST).as_deref(),
+            Some("App")
+        );
+        assert_eq!(
+            appx_manifest_gui_executable_from_text(DUAL_APP_AND_SKYDIVE_MANIFEST).as_deref(),
+            Some("app/ChatGPT.exe")
+        );
+
+        let hint = codex_package_hint_from_manifest(exe, DUAL_APP_AND_SKYDIVE_MANIFEST)
+            .expect("local manifest hint should resolve primary App entry");
+        assert!(hint
+            .family_name
+            .eq_ignore_ascii_case("OpenAI.Codex_2p2nqsd0c76g0"));
+        assert_eq!(hint.app_id, "App");
+        assert_eq!(hint.executable, SAMPLE_GUI_EXE);
+
+        let app_request = codex_package_launcher::LaunchRequest {
+            family_name: "OpenAI.Codex_2p2nqsd0c76g0".into(),
+            app_id: "App".into(),
+            executable: SAMPLE_GUI_EXE.into(),
+            args: Vec::new(),
+            env: Vec::new(),
+            codex_home: None,
+            app_user_data_dir: None,
+            result_path: PathBuf::from(r"C:\Temp\result.json"),
+            nonce: "nonce".into(),
+            verify_only: true,
+        };
+        assert!(codex_package_launcher::matches_package_entry(
+            &app_request,
+            "OpenAI.Codex_2p2nqsd0c76g0",
+            root,
+            DUAL_APP_AND_SKYDIVE_MANIFEST,
+        ));
+
+        let skydive_request = codex_package_launcher::LaunchRequest {
+            app_id: "Skydive".into(),
+            ..app_request
+        };
+        assert!(!codex_package_launcher::matches_package_entry(
+            &skydive_request,
+            "OpenAI.Codex_2p2nqsd0c76g0",
+            root,
+            DUAL_APP_AND_SKYDIVE_MANIFEST,
+        ));
+    }
+
+    #[test]
+    fn codex_manifest_falls_back_to_parameterless_entry_when_no_app_id() {
+        let manifest = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">
+  <Applications>
+    <Application Id="MainDesktop" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication" />
+    <Application Id="Skydive" Executable="app/ChatGPT.exe" EntryPoint="Windows.FullTrustApplication" uap10:Parameters="--open-skydive" />
+  </Applications>
+</Package>"#;
+
+        assert_eq!(
+            codex_manifest_app_id(
+                Path::new(SAMPLE_INSTALL_ROOT),
+                Path::new(SAMPLE_GUI_EXE),
+                manifest,
+            )
+            .as_deref(),
+            Some("MainDesktop")
+        );
+        assert_eq!(
+            appx_manifest_gui_executable_from_text(manifest).as_deref(),
+            Some("app/ChatGPT.exe")
+        );
+    }
+
+    #[test]
+    fn codex_manifest_keeps_single_match_even_with_parameters() {
+        let manifest = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">
+  <Applications>
+    <Application Id="OnlyEntry" Executable="app/ChatGPT.exe" uap10:Parameters="--launch" />
+  </Applications>
+</Package>"#;
+
+        assert_eq!(
+            codex_manifest_app_id(
+                Path::new(SAMPLE_INSTALL_ROOT),
+                Path::new(SAMPLE_GUI_EXE),
+                manifest,
+            )
+            .as_deref(),
+            Some("OnlyEntry")
+        );
+    }
+
+    #[test]
+    fn codex_manifest_rejects_genuinely_ambiguous_gui_applications() {
+        let both_without_params = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+  <Applications>
+    <Application Id="EntryA" Executable="app/ChatGPT.exe" />
+    <Application Id="EntryB" Executable="app/ChatGPT.exe" />
+  </Applications>
+</Package>"#;
+        assert_eq!(
+            codex_manifest_app_id(
+                Path::new(SAMPLE_INSTALL_ROOT),
+                Path::new(SAMPLE_GUI_EXE),
+                both_without_params,
+            ),
+            None
+        );
+        assert_eq!(
+            appx_manifest_gui_executable_from_text(both_without_params),
+            None
+        );
+
+        let both_with_params = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">
+  <Applications>
+    <Application Id="EntryA" Executable="app/ChatGPT.exe" uap10:Parameters="--a" />
+    <Application Id="EntryB" Executable="app/ChatGPT.exe" uap10:Parameters="--b" />
+  </Applications>
+</Package>"#;
+        assert_eq!(
+            codex_manifest_app_id(
+                Path::new(SAMPLE_INSTALL_ROOT),
+                Path::new(SAMPLE_GUI_EXE),
+                both_with_params,
+            ),
+            None
+        );
+        assert_eq!(
+            appx_manifest_gui_executable_from_text(both_with_params),
+            None
+        );
+    }
+
+    #[test]
+    fn probe_script_disambiguates_matches_and_preserves_exact_json_schema() {
+        let script = build_codex_registered_launch_probe(Path::new(SAMPLE_GUI_EXE));
+        assert!(script.contains("LocalName -eq 'Parameters'"));
+        assert!(script.contains("has_params = $hasParams"));
+        assert!(script.contains("$primary = @($matches | Where-Object { $_.app_id -ieq 'App' })"));
+        assert!(script.contains("$noParams = @($matches | Where-Object { -not $_.has_params })"));
+        assert!(script.contains("throw 'Ambiguous registered Codex GUI applications'"));
+        assert!(script.contains(
+            "[PSCustomObject]@{ family_name = $selected.family_name; app_id = $selected.app_id; executable = $selected.executable } | ConvertTo-Json -Compress"
+        ));
+    }
+
+    #[test]
+    fn powershell_probe_disambiguation_executes_cleanly_on_synthetic_manifests() {
+        let dir = tempfile::tempdir().expect("create temp dir");
+        let app_dir = dir.path().join("app");
+        std::fs::create_dir_all(&app_dir).expect("create app dir");
+        let fake_exe = app_dir.join("ChatGPT.exe");
+        std::fs::write(&fake_exe, b"MZ").expect("write stub exe");
+
+        let probe_template = build_codex_registered_launch_probe(&fake_exe);
+        let extract_and_run = |manifest_xml: &str| -> Result<String, String> {
+            // Splice a synthetic single-package fixture before the manifest loop,
+            // keeping the exact probe matching + disambiguation + serialization logic intact.
+            let marker = "$packages = @(";
+            let loop_marker = "$manifest = Get-AppxPackageManifest -Package $pkg -ErrorAction Stop";
+            let prefix_idx = probe_template
+                .find(marker)
+                .expect("probe must assign $packages");
+            let loop_idx = probe_template
+                .find(loop_marker)
+                .expect("probe must load $manifest");
+            let header = &probe_template[..prefix_idx];
+            let tail = &probe_template[loop_idx + loop_marker.len()..];
+            let script = format!(
+                "{header}$packages = @([PSCustomObject]@{{ InstallLocation = '{root}'; PackageFamilyName = 'OpenAI.Codex_2p2nqsd0c76g0'; Version = [version]'26.1215.4371.0' }})\n$matches = @()\nforeach ($pkg in $packages) {{\n  $root = Normalize-LaunchPath $pkg.InstallLocation\n  [xml]$manifest = @'\n{xml}\n'@\n{tail}",
+                root = escape_powershell_single_quoted(&dir.path().to_string_lossy()),
+                xml = manifest_xml,
+            );
+            codex_launch_powershell_output(&script)
+        };
+
+        // 1. Real-world dual App + Skydive -> selects App and emits exact 3-key JSON.
+        let output = extract_and_run(DUAL_APP_AND_SKYDIVE_MANIFEST)
+            .expect("App + Skydive manifest should disambiguate cleanly");
+        let json_payload = output
+            .lines()
+            .find_map(|line| line.trim().strip_prefix(CODEX_REGISTRATION_RESULT_PREFIX))
+            .expect("must contain registration prefix");
+        let raw: serde_json::Value =
+            serde_json::from_str(json_payload).expect("valid json payload");
+        let obj = raw.as_object().expect("json object");
+        let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["app_id", "executable", "family_name"]);
+
+        let parsed = parse_codex_registered_launch(&output)
+            .expect("parse registered launch")
+            .expect("some registered launch");
+        assert_eq!(parsed.family_name, "OpenAI.Codex_2p2nqsd0c76g0");
+        assert_eq!(parsed.app_id, "App");
+        assert!(parsed
+            .executable
+            .eq_ignore_ascii_case(&fake_exe.to_string_lossy()));
+
+        // 2. Non-App primary without Parameters + Skydive with Parameters -> selects primary.
+        let non_app_manifest = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10">
+  <Applications>
+    <Application Id="PrimaryGui" Executable="app/ChatGPT.exe" />
+    <Application Id="Skydive" Executable="app/ChatGPT.exe" uap10:Parameters="--open-skydive" />
+  </Applications>
+</Package>"#;
+        let output = extract_and_run(non_app_manifest)
+            .expect("parameterless primary should win when no App id exists");
+        let parsed = parse_codex_registered_launch(&output)
+            .expect("parse non-App primary")
+            .expect("some registered launch");
+        assert_eq!(parsed.app_id, "PrimaryGui");
+
+        // 3. Genuinely ambiguous (two non-App parameterless entries) -> still throws!
+        let ambiguous_manifest = r#"<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+  <Applications>
+    <Application Id="EntryA" Executable="app/ChatGPT.exe" />
+    <Application Id="EntryB" Executable="app/ChatGPT.exe" />
+  </Applications>
+</Package>"#;
+        let err = extract_and_run(ambiguous_manifest)
+            .expect_err("genuinely ambiguous manifest must still fail closed");
+        assert!(
+            err.contains("Ambiguous registered Codex GUI applications"),
+            "unexpected error: {err}"
+        );
+    }
 }

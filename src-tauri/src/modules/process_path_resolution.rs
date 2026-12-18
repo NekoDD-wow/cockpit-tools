@@ -2006,7 +2006,7 @@ fn appx_manifest_gui_executable(install_location: &std::path::Path) -> Option<St
 fn appx_manifest_gui_executable_from_text(text: &str) -> Option<String> {
     use quick_xml::{events::Event, Reader};
     let mut reader = Reader::from_str(text);
-    let mut matched = None;
+    let mut matches = Vec::new();
     loop {
         match reader.read_event().ok()? {
             Event::Start(element) | Event::Empty(element)
@@ -2014,30 +2014,39 @@ fn appx_manifest_gui_executable_from_text(text: &str) -> Option<String> {
             {
                 let mut id = None;
                 let mut executable = None;
+                let mut has_params = false;
                 for attribute in element.attributes() {
                     let attribute = attribute.ok()?;
                     let value = attribute.decode_and_unescape_value(reader.decoder()).ok()?;
-                    match attribute.key.as_ref() {
-                        b"Id" => id = Some(value.into_owned()),
-                        b"Executable" => executable = Some(value.into_owned()),
-                        _ => {}
+                    if attribute.key.as_ref() == b"Id" {
+                        id = Some(value.into_owned());
+                    } else if attribute.key.as_ref() == b"Executable" {
+                        executable = Some(value.into_owned());
+                    } else if attribute.key.local_name().as_ref() == b"Parameters"
+                        && !value.trim().is_empty()
+                    {
+                        has_params = true;
                     }
                 }
-                if let (Some(id), Some(executable)) = (id, executable) {
-                    if !id.trim().is_empty()
+                if let (Some(app_id), Some(executable)) = (id, executable) {
+                    if !app_id.trim().is_empty()
                         && is_chatgpt_store_gui_exe(Path::new(&executable))
                         && !executable.contains(':')
                         && !executable.starts_with(['/', '\\'])
                         && !executable.split(['/', '\\']).any(|part| part == "..")
                     {
-                        if matched.is_some() {
-                            return None;
-                        }
-                        matched = Some(executable);
+                        matches.push(CodexManifestApplication {
+                            app_id,
+                            executable,
+                            has_params,
+                        });
                     }
                 }
             }
-            Event::Eof => return matched,
+            Event::Eof => {
+                return disambiguate_codex_manifest_applications(matches)
+                    .map(|entry| entry.executable)
+            }
             _ => {}
         }
     }
