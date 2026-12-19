@@ -1954,7 +1954,7 @@ const CODEX_STORE_GUI_RELATIVE_EXE: &str = r"app\ChatGPT.exe";
 ///
 /// 同一个包目录里还有 `app\Codex.exe`（另一个 GUI 二进制，不是启动入口）与
 /// `app\resources\codex.exe`（CLI），都不能当官方桌面端的启动路径。
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn is_chatgpt_store_gui_exe(path: &std::path::Path) -> bool {
     // 测试会在非 Windows 平台构造 Windows 风格路径，Unix 下 `Path::file_name()`
     // 不把 `\` 当分隔符，会返回整串；这里按两种分隔符取最后一段。
@@ -2002,11 +2002,24 @@ fn appx_manifest_gui_executable(install_location: &std::path::Path) -> Option<St
     appx_manifest_gui_executable_from_text(&String::from_utf8_lossy(&bytes))
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn appx_manifest_gui_executable_from_text(text: &str) -> Option<String> {
+    codex_manifest_gui_entry(text, |_| true).map(|(_, executable)| executable)
+}
+
+// OpenAI.Codex 26.1215.4371.0 registers the companion with --open-skydive
+// against the same ChatGPT.exe. It is not the desktop launch target.
+#[cfg(any(target_os = "windows", test))]
+const CODEX_SKYDIVE_APP_ID: &str = "Skydive";
+
+#[cfg(any(target_os = "windows", test))]
+fn codex_manifest_gui_entry(
+    text: &str,
+    matches_path: impl Fn(&str) -> bool,
+) -> Option<(String, String)> {
     use quick_xml::{events::Event, Reader};
     let mut reader = Reader::from_str(text);
-    let mut matches = Vec::new();
+    let mut matched = None;
     loop {
         match reader.read_event().ok()? {
             Event::Start(element) | Event::Empty(element)
@@ -2014,39 +2027,32 @@ fn appx_manifest_gui_executable_from_text(text: &str) -> Option<String> {
             {
                 let mut id = None;
                 let mut executable = None;
-                let mut has_params = false;
                 for attribute in element.attributes() {
                     let attribute = attribute.ok()?;
                     let value = attribute.decode_and_unescape_value(reader.decoder()).ok()?;
-                    if attribute.key.as_ref() == b"Id" {
-                        id = Some(value.into_owned());
-                    } else if attribute.key.as_ref() == b"Executable" {
-                        executable = Some(value.into_owned());
-                    } else if attribute.key.local_name().as_ref() == b"Parameters"
-                        && !value.trim().is_empty()
-                    {
-                        has_params = true;
+                    match attribute.key.as_ref() {
+                        b"Id" => id = Some(value.into_owned()),
+                        b"Executable" => executable = Some(value.into_owned()),
+                        _ => {}
                     }
                 }
-                if let (Some(app_id), Some(executable)) = (id, executable) {
-                    if !app_id.trim().is_empty()
+                if let (Some(id), Some(executable)) = (id, executable) {
+                    if !id.trim().is_empty()
+                        && !id.eq_ignore_ascii_case(CODEX_SKYDIVE_APP_ID)
                         && is_chatgpt_store_gui_exe(Path::new(&executable))
                         && !executable.contains(':')
                         && !executable.starts_with(['/', '\\'])
                         && !executable.split(['/', '\\']).any(|part| part == "..")
+                        && matches_path(&executable)
                     {
-                        matches.push(CodexManifestApplication {
-                            app_id,
-                            executable,
-                            has_params,
-                        });
+                        if matched.is_some() {
+                            return None;
+                        }
+                        matched = Some((id, executable));
                     }
                 }
             }
-            Event::Eof => {
-                return disambiguate_codex_manifest_applications(matches)
-                    .map(|entry| entry.executable)
-            }
+            Event::Eof => return matched,
             _ => {}
         }
     }
@@ -2268,7 +2274,7 @@ fn detect_and_save_codex_launch_path() -> Option<std::path::PathBuf> {
     Some(detected)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 fn normalized_windows_path_text(path: &Path) -> String {
     path.to_string_lossy()
         .replace('/', "\\")
