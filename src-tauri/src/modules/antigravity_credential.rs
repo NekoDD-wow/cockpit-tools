@@ -910,6 +910,61 @@ pub fn read_preferred_antigravity_credential() -> Result<Option<AntigravitySyste
     read_antigravity_system_credential()
 }
 
+#[cfg(target_os = "windows")]
+fn windows_filetime_to_system_time(filetime: u64) -> Option<std::time::SystemTime> {
+    const WINDOWS_TO_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+    let unix_ticks = filetime.checked_sub(WINDOWS_TO_UNIX_EPOCH_TICKS)?;
+    let secs = unix_ticks / 10_000_000;
+    let nanos = ((unix_ticks % 10_000_000) * 100) as u32;
+    std::time::UNIX_EPOCH.checked_add(std::time::Duration::new(secs, nanos))
+}
+
+/// Best-effort last-modified timestamp for the active Antigravity desktop credential store.
+/// Never invokes interactive OS keychain prompts.
+pub(crate) fn current_antigravity_credential_updated_at() -> Option<std::time::SystemTime> {
+    let home = dirs::home_dir()?;
+    let gemini_dir = home.join(".gemini");
+    let modified_at = |path: &std::path::Path| {
+        std::fs::metadata(path)
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+    };
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(route) = desktop_storage::resolve(&gemini_dir) {
+            if !route.file_only {
+                let user = if route.unified {
+                    UNIFIED_USER
+                } else {
+                    LEGACY_USER
+                };
+                if let Ok(Some((_, last_written))) = read_windows_credential_record(user) {
+                    if let Some(ts) = windows_filetime_to_system_time(last_written) {
+                        return Some(ts);
+                    }
+                }
+            }
+            if let Some(ts) = modified_at(&route.file(&gemini_dir)) {
+                return Some(ts);
+            }
+        }
+        return modified_at(&gemini_dir.join(DESKTOP_FALLBACK_FILE));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(route) = desktop_storage::resolve(&gemini_dir) {
+            if let Some(ts) = modified_at(&route.file(&gemini_dir)) {
+                return Some(ts);
+            }
+        }
+        return modified_at(&gemini_dir.join(DESKTOP_FALLBACK_FILE));
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        modified_at(&gemini_dir.join(DESKTOP_FALLBACK_FILE))
+    }
+}
+
 fn observation_from_credential(
     credential: AntigravitySystemCredential,
 ) -> AntigravityCredentialObservation {

@@ -7,6 +7,9 @@
 //! primary trigger and a low-frequency randomized fallback as a safety net.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -14,6 +17,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rand::Rng;
 use serde::Deserialize;
 use serde_json::Value;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 use tauri::{AppHandle, Emitter};
 
 use crate::models::quota::{QuotaData, QuotaSummaryGroup};
@@ -21,9 +25,15 @@ use crate::models::quota::{QuotaData, QuotaSummaryGroup};
 const QUOTA_PROCEDURE: &str = "RetrieveUserQuotaSummary";
 const LOG_TICK: Duration = Duration::from_secs(2);
 const MIN_FETCH_GAP: Duration = Duration::from_secs(10 * 60);
+const FAILURE_BACKOFF: Duration = Duration::from_secs(45);
 const CACHE_FRESH_SECONDS: i64 = 10 * 60;
 const FALLBACK_MIN_SECONDS: u64 = 20 * 60;
 const FALLBACK_MAX_SECONDS: u64 = 40 * 60;
+const MAX_LOG_CHUNK_BYTES: usize = 256 * 1024;
+const MAX_LOG_POLL_BYTES: usize = 1024 * 1024;
+const HUB_PROCESS_TIME_DRIFT_TOLERANCE: Duration = Duration::from_secs(2);
+const MAX_HUB_CANDIDATES: usize = 3;
+const MAX_TRACKED_HUB_BINDINGS: usize = 32;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
 
@@ -35,6 +45,269 @@ struct HubDiscovery {
     csrf_token: Option<String>,
     #[serde(rename = "subclientType")]
     subclient_type: Option<String>,
+    pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct OfficialAccountRef {
+    account_id: String,
+    email: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct HubInstanceKey {
+    path: PathBuf,
+    pid: Option<u32>,
+    started_at: Option<SystemTime>,
+}
+
+#[derive(Debug, Clone)]
+struct HubCandidate {
+    path: PathBuf,
+    pid: Option<u32>,
+    started_at: Option<SystemTime>,
+    subclient_type: Option<String>,
+    http_port: u16,
+    csrf_token: String,
+}
+
+impl HubCandidate {
+    fn instance_key(&self) -> HubInstanceKey {
+        HubInstanceKey {
+            path: self.path.clone(),
+            pid: self.pid,
+            started_at: self.started_at,
+        }
+    }
+
+    fn is_modern_hub(&self) -> bool {
+        self.subclient_type
+            .as_deref()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("hub"))
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct LogTailState {
+    initialized: bool,
+    offset: u64,
+    last_len: u64,
+    last_modified: Option<SystemTime>,
+    tail_overlap: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CooldownDecision {
+    Allow,
+    SkipSuccessCooldown,
+    SkipFailureBackoff,
+}
+
+#[derive(Debug, Default)]
+struct RefreshCooldownTracker {
+    last_success_by_account: HashMap<String, Instant>,
+    last_failure_by_account: HashMap<String, Instant>,
+    last_global_failure: Option<Instant>,
+}
+
+impl RefreshCooldownTracker {
+    fn decision_for(&self, account_id: Option<&str>, now: Instant) -> CooldownDecision {
+        match account_id {
+            Some(account_id) => {
+                if self
+                    .last_success_by_account
+                    .get(account_id)
+                    .is_some_and(|at| now.saturating_duration_since(*at) < MIN_FETCH_GAP)
+                {
+                    return CooldownDecision::SkipSuccessCooldown;
+                }
+                if self
+                    .last_failure_by_account
+                    .get(account_id)
+                    .is_some_and(|at| now.saturating_duration_since(*at) < FAILURE_BACKOFF)
+                {
+                    return CooldownDecision::SkipFailureBackoff;
+                }
+                CooldownDecision::Allow
+            }
+            None => {
+                if self
+                    .last_global_failure
+                    .is_some_and(|at| now.saturating_duration_since(at) < FAILURE_BACKOFF)
+                {
+                    CooldownDecision::SkipFailureBackoff
+                } else {
+                    CooldownDecision::Allow
+                }
+            }
+        }
+    }
+
+    fn record_success(&mut self, account_id: &str, now: Instant) {
+        self.last_success_by_account
+            .insert(account_id.to_owned(), now);
+        self.last_failure_by_account.remove(account_id);
+        self.last_global_failure = None;
+    }
+
+    fn record_failure(&mut self, account_id: Option<&str>, now: Instant) {
+        match account_id {
+            Some(account_id) => {
+                self.last_failure_by_account
+                    .insert(account_id.to_owned(), now);
+            }
+            None => {
+                self.last_global_failure = Some(now);
+            }
+        }
+    }
+
+    fn clear_failure_for(&mut self, account_id: &str) {
+        self.last_failure_by_account.remove(account_id);
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ActiveSwitchState {
+    account_id: String,
+    switched_at: Option<SystemTime>,
+}
+
+#[derive(Debug, Default)]
+struct HubFreshnessGuard {
+    last_observed_account_id: Option<String>,
+    recent_switch: Option<ActiveSwitchState>,
+    hub_bound_account: HashMap<HubInstanceKey, String>,
+}
+
+impl HubFreshnessGuard {
+    fn observe_state(
+        &mut self,
+        current_account_id: Option<&str>,
+        primary_hub: Option<&HubCandidate>,
+        credential_updated_at: Option<SystemTime>,
+        unified_scope_pending_restart: bool,
+        now: SystemTime,
+    ) {
+        let Some(account_id) = current_account_id else {
+            return;
+        };
+        let account_changed = self
+            .last_observed_account_id
+            .as_deref()
+            .is_some_and(|previous| previous != account_id);
+
+        if account_changed {
+            self.recent_switch = Some(ActiveSwitchState {
+                account_id: account_id.to_owned(),
+                switched_at: credential_updated_at.or(Some(now)),
+            });
+            self.last_observed_account_id = Some(account_id.to_owned());
+            return;
+        }
+
+        self.last_observed_account_id = Some(account_id.to_owned());
+
+        let Some(hub) = primary_hub else {
+            return;
+        };
+        if self
+            .verify_hub_for_account(
+                hub,
+                account_id,
+                credential_updated_at,
+                unified_scope_pending_restart,
+            )
+            .is_ok()
+        {
+            self.bind_hub(hub, account_id);
+        }
+    }
+
+    fn verify_hub_for_account(
+        &self,
+        hub: &HubCandidate,
+        target_account_id: &str,
+        credential_updated_at: Option<SystemTime>,
+        unified_scope_pending_restart: bool,
+    ) -> Result<(), String> {
+        let key = hub.instance_key();
+        if let Some(bound_account) = self.hub_bound_account.get(&key) {
+            if bound_account != target_account_id {
+                return Err(format!(
+                    "本地 hub (pid={:?}) 仍绑定旧账号 {bound_account}，尚未为目标账号 {target_account_id} 重启",
+                    hub.pid
+                ));
+            }
+        }
+
+        if let Some(switch) = self.recent_switch.as_ref() {
+            if switch.account_id == target_account_id {
+                let already_bound_to_target = self
+                    .hub_bound_account
+                    .get(&key)
+                    .is_some_and(|bound| bound == target_account_id);
+                if !already_bound_to_target {
+                    if let (Some(hub_started), Some(switched_at)) =
+                        (hub.started_at, switch.switched_at)
+                    {
+                        if hub_started < switched_at {
+                            return Err(format!(
+                                "本地 hub (pid={:?}) 启动时间早于账号切换时间，等待 Antigravity 重启后再同步 {target_account_id}",
+                                hub.pid
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        if unified_scope_pending_restart && hub.is_modern_hub() {
+            if let (Some(hub_started), Some(cred_updated)) =
+                (hub.started_at, credential_updated_at)
+            {
+                if hub_started < cred_updated {
+                    return Err(format!(
+                        "检测到统一凭据已切换但 Antigravity 尚未重启 (credential-user-scope 缺失且 hub 启动早于凭据写入)，跳过同步 {target_account_id}"
+                    ));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn record_hub_verified_for_account(&mut self, hub: &HubCandidate, account_id: &str) {
+        self.bind_hub(hub, account_id);
+        if self
+            .recent_switch
+            .as_ref()
+            .is_some_and(|switch| switch.account_id == account_id)
+        {
+            self.recent_switch = None;
+        }
+    }
+
+    fn bind_hub(&mut self, hub: &HubCandidate, account_id: &str) {
+        if self.hub_bound_account.len() >= MAX_TRACKED_HUB_BINDINGS {
+            self.hub_bound_account.clear();
+        }
+        self.hub_bound_account
+            .insert(hub.instance_key(), account_id.to_owned());
+    }
+}
+
+struct RuntimeObservation {
+    account: Option<OfficialAccountRef>,
+    credential_updated_at: Option<SystemTime>,
+    unified_scope_pending_restart: bool,
+    hubs: Vec<HubCandidate>,
+}
+
+struct PollStepResult {
+    log_state: LogTailState,
+    user_view_detected: bool,
+    watch_stamp: String,
 }
 
 fn language_server_log_path() -> Option<PathBuf> {
@@ -43,18 +316,54 @@ fn language_server_log_path() -> Option<PathBuf> {
         .map(|dir| dir.join("logs").join("language_server.log"))
 }
 
-fn hub_candidates() -> Vec<PathBuf> {
-    let Some(daemon_dir) = dirs::home_dir().map(|home| {
-        home.join(".gemini")
-            .join("antigravity")
-            .join("daemon")
-    }) else {
-        return Vec::new();
+fn resolve_hub_started_at(
+    file_time: Option<SystemTime>,
+    pid_start_time: Option<SystemTime>,
+) -> Option<SystemTime> {
+    match (file_time, pid_start_time) {
+        (Some(file_ts), Some(pid_ts)) => {
+            if let Ok(delta) = file_ts.duration_since(pid_ts) {
+                if delta <= HUB_PROCESS_TIME_DRIFT_TOLERANCE {
+                    Some(file_ts)
+                } else {
+                    Some(pid_ts)
+                }
+            } else {
+                Some(file_ts)
+            }
+        }
+        (Some(file_ts), None) => Some(file_ts),
+        (None, Some(pid_ts)) => Some(pid_ts),
+        (None, None) => None,
+    }
+}
+
+fn inspect_pid_start_time(system: &mut System, pid: u32) -> (bool, Option<SystemTime>) {
+    if pid == 0 {
+        return (false, None);
+    }
+    let handle = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[handle]),
+        true,
+        ProcessRefreshKind::nothing(),
+    );
+    let Some(process) = system.process(handle) else {
+        return (false, None);
     };
+    if process.status() == ProcessStatus::Zombie {
+        return (false, None);
+    }
+    let start_secs = process.start_time();
+    let started_at = (start_secs > 0).then(|| UNIX_EPOCH + Duration::from_secs(start_secs));
+    (true, started_at)
+}
+
+fn hub_files_in_dir(daemon_dir: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
     let Ok(entries) = std::fs::read_dir(daemon_dir) else {
         return Vec::new();
     };
-    let mut files: Vec<PathBuf> = entries
+    let mut files: Vec<(PathBuf, Option<SystemTime>)> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| {
@@ -62,33 +371,35 @@ fn hub_candidates() -> Vec<PathBuf> {
                 .and_then(|name| name.to_str())
                 .is_some_and(|name| name.starts_with("hub_") && name.ends_with(".json"))
         })
+        .map(|path| {
+            let file_time = std::fs::metadata(&path)
+                .ok()
+                .and_then(|meta| meta.modified().ok().or_else(|| meta.created().ok()));
+            (path, file_time)
+        })
         .collect();
-    files.sort_by_key(|path| {
-        Reverse(
-            std::fs::metadata(path)
-                .and_then(|meta| meta.modified())
-                .unwrap_or(UNIX_EPOCH),
-        )
-    });
+    files.sort_by_key(|(_, ts)| Reverse(ts.unwrap_or(UNIX_EPOCH)));
     files
 }
 
-async fn fetch_quota_groups(client: &reqwest::Client) -> Result<Vec<QuotaSummaryGroup>, String> {
-    let mut last_error = "未找到 Antigravity language server hub 文件".to_string();
-    for path in hub_candidates().into_iter().take(3) {
-        let raw = match std::fs::read_to_string(&path) {
-            Ok(raw) => raw,
-            Err(error) => {
-                last_error = format!("读取 hub 文件失败: {error}");
-                continue;
-            }
+fn load_hub_candidates() -> Vec<HubCandidate> {
+    let Some(daemon_dir) = dirs::home_dir().map(|home| {
+        home.join(".gemini")
+            .join("antigravity")
+            .join("daemon")
+    }) else {
+        return Vec::new();
+    };
+    let mut system = System::new();
+    let mut live_candidates = Vec::new();
+    let mut fallback_candidates = Vec::new();
+
+    for (path, file_time) in hub_files_in_dir(&daemon_dir).into_iter().take(16) {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
         };
-        let hub: HubDiscovery = match serde_json::from_str(&raw) {
-            Ok(hub) => hub,
-            Err(error) => {
-                last_error = format!("解析 hub 文件失败: {error}");
-                continue;
-            }
+        let Ok(hub) = serde_json::from_str::<HubDiscovery>(&raw) else {
+            continue;
         };
         if hub
             .subclient_type
@@ -97,20 +408,169 @@ async fn fetch_quota_groups(client: &reqwest::Client) -> Result<Vec<QuotaSummary
         {
             continue;
         }
-        let Some(port) = hub.http_port.filter(|port| *port != 0) else {
+        let Some(http_port) = hub.http_port.filter(|port| *port != 0) else {
             continue;
         };
-        let Some(csrf_token) = hub.csrf_token.filter(|token| !token.trim().is_empty()) else {
+        let Some(csrf_token) = hub
+            .csrf_token
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty())
+        else {
             continue;
         };
+        let (pid_alive, pid_start_time) = match hub.pid {
+            Some(pid) => {
+                let (alive, started) = inspect_pid_start_time(&mut system, pid);
+                (Some(alive), started)
+            }
+            None => (None, None),
+        };
+        let candidate = HubCandidate {
+            path,
+            pid: hub.pid,
+            started_at: resolve_hub_started_at(file_time, pid_start_time),
+            subclient_type: hub.subclient_type,
+            http_port,
+            csrf_token,
+        };
+        if pid_alive == Some(true) {
+            live_candidates.push(candidate);
+            if live_candidates.len() >= MAX_HUB_CANDIDATES {
+                break;
+            }
+        } else if fallback_candidates.len() < MAX_HUB_CANDIDATES {
+            fallback_candidates.push(candidate);
+        }
+    }
+
+    if !live_candidates.is_empty() {
+        live_candidates
+    } else {
+        fallback_candidates
+    }
+}
+
+fn unified_scope_pending_restart() -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let gemini_dir = home.join(".gemini");
+    let unified_active = gemini_dir.join("antigravity-unified-session").is_file()
+        || gemini_dir
+            .join("jetski-standalone-oauth-token-unified-session")
+            .is_file();
+    if !unified_active {
+        return false;
+    }
+    let data_dirs = crate::modules::antigravity_paths::all_antigravity_user_data_dirs();
+    if data_dirs.is_empty() {
+        return false;
+    }
+    !data_dirs
+        .iter()
+        .any(|dir| dir.join("credential-user-scope").is_file())
+}
+
+fn is_plausible_email(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+}
+
+fn mask_email(email: &str) -> String {
+    let trimmed = email.trim();
+    let Some((local, domain)) = trimmed.split_once('@') else {
+        return "<unknown>".to_owned();
+    };
+    let prefix: String = local.chars().take(2).collect();
+    format!("{prefix}***@{domain}")
+}
+
+fn extract_email_from_object(obj: &serde_json::Map<String, Value>) -> Option<String> {
+    const EMAIL_KEYS: &[&str] = &[
+        "email",
+        "userEmail",
+        "user_email",
+        "accountEmail",
+        "account_email",
+    ];
+    for key in EMAIL_KEYS {
+        if let Some(value) = obj.get(*key).and_then(Value::as_str) {
+            let trimmed = value.trim();
+            if is_plausible_email(trimmed) {
+                return Some(trimmed.to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn extract_response_email(value: &Value, payload: &Value) -> Option<String> {
+    const NESTED_USER_KEYS: &[&str] = &[
+        "user",
+        "userStatus",
+        "user_status",
+        "account",
+        "userInfo",
+        "user_info",
+    ];
+    for container in [payload, value] {
+        let Some(obj) = container.as_object() else {
+            continue;
+        };
+        if let Some(email) = extract_email_from_object(obj) {
+            return Some(email);
+        }
+        for nested_key in NESTED_USER_KEYS {
+            if let Some(nested_obj) = obj.get(*nested_key).and_then(Value::as_object) {
+                if let Some(email) = extract_email_from_object(nested_obj) {
+                    return Some(email);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn verify_response_email(
+    value: &Value,
+    payload: &Value,
+    expected_email: &str,
+) -> Result<(), String> {
+    let Some(actual_email) = extract_response_email(value, payload) else {
+        return Ok(());
+    };
+    if actual_email.eq_ignore_ascii_case(expected_email.trim()) {
+        return Ok(());
+    }
+    Err(format!(
+        "本地额度 RPC 返回的账号邮箱 ({}) 与当前官方账号 ({}) 不一致，已拒绝写入以避免跨账号污染",
+        mask_email(&actual_email),
+        mask_email(expected_email),
+    ))
+}
+
+async fn fetch_quota_groups_from_hubs(
+    client: &reqwest::Client,
+    hubs: &[HubCandidate],
+    expected_email: &str,
+) -> Result<(Vec<QuotaSummaryGroup>, HubCandidate), String> {
+    let mut last_error = "未找到可用的 Antigravity language server hub 文件".to_string();
+    for hub in hubs {
         let url = format!(
-            "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/{QUOTA_PROCEDURE}"
+            "http://127.0.0.1:{}/exa.language_server_pb.LanguageServerService/{QUOTA_PROCEDURE}",
+            hub.http_port
         );
         let response = match client
             .post(&url)
             .header("Content-Type", "application/json")
             .header("connect-protocol-version", "1")
-            .header("x-codeium-csrf-token", csrf_token.trim())
+            .header("x-codeium-csrf-token", hub.csrf_token.as_str())
             .body("{}")
             .send()
             .await
@@ -133,6 +593,13 @@ async fn fetch_quota_groups(client: &reqwest::Client) -> Result<Vec<QuotaSummary
             }
         };
         let payload = value.get("response").unwrap_or(&value);
+        if let Err(mismatch_error) = verify_response_email(&value, payload, expected_email) {
+            crate::modules::logger::log_warn(&format!(
+                "[AG Official Quota] {mismatch_error}"
+            ));
+            last_error = mismatch_error;
+            continue;
+        }
         let Some(groups) =
             QuotaSummaryGroup::parse(payload).map(QuotaSummaryGroup::without_retired_argon)
         else {
@@ -143,12 +610,12 @@ async fn fetch_quota_groups(client: &reqwest::Client) -> Result<Vec<QuotaSummary
             last_error = "本地额度 RPC 返回空的 groups".to_string();
             continue;
         }
-        return Ok(groups);
+        return Ok((groups, hub.clone()));
     }
     Err(last_error)
 }
 
-fn current_official_account_id() -> Result<Option<String>, String> {
+fn current_official_account() -> Result<Option<OfficialAccountRef>, String> {
     let Some(credential) =
         crate::modules::antigravity_credential::read_preferred_antigravity_credential()?
     else {
@@ -169,14 +636,45 @@ fn current_official_account_id() -> Result<Option<String>, String> {
     Ok(accounts
         .into_iter()
         .find(|account| account.email.trim().eq_ignore_ascii_case(&email))
-        .map(|account| account.id))
+        .map(|account| OfficialAccountRef {
+            account_id: account.id,
+            email: account.email,
+        }))
 }
 
-fn apply_groups_to_current_account(groups: Vec<QuotaSummaryGroup>) -> Result<String, String> {
-    let Some(account_id) = current_official_account_id()? else {
+fn observe_runtime_state() -> Result<RuntimeObservation, String> {
+    let account = current_official_account()?;
+    let credential_updated_at =
+        crate::modules::antigravity_credential::current_antigravity_credential_updated_at();
+    let scope_pending = unified_scope_pending_restart();
+    let hubs = load_hub_candidates();
+    Ok(RuntimeObservation {
+        account,
+        credential_updated_at,
+        unified_scope_pending_restart: scope_pending,
+        hubs,
+    })
+}
+
+fn apply_groups_to_account(
+    expected_account: &OfficialAccountRef,
+    groups: Vec<QuotaSummaryGroup>,
+) -> Result<String, String> {
+    let Some(current_account) = current_official_account()? else {
         return Err("未找到与当前官方账号匹配的 Cockpit 账号".to_string());
     };
-    let account = crate::modules::load_account(&account_id)?;
+    if current_account.account_id != expected_account.account_id
+        || !current_account
+            .email
+            .trim()
+            .eq_ignore_ascii_case(expected_account.email.trim())
+    {
+        return Err(format!(
+            "同步期间当前官方账号已从 {} 切换为 {}，已放弃写入以避免跨账号污染",
+            expected_account.account_id, current_account.account_id
+        ));
+    }
+    let account = crate::modules::load_account(&current_account.account_id)?;
     let now = chrono::Utc::now().timestamp();
     let mut quota = account.quota.clone().unwrap_or_else(QuotaData::new);
     quota.quota_summary_groups = Some(groups);
@@ -184,14 +682,11 @@ fn apply_groups_to_current_account(groups: Vec<QuotaSummaryGroup>) -> Result<Str
     quota.quota_summary_updated_at = Some(now);
     quota.last_updated = now;
     crate::modules::update_account_quota(&account, quota)?;
-    Ok(account_id)
+    Ok(current_account.account_id)
 }
 
-fn cached_summary_is_fresh() -> bool {
-    let Ok(Some(account_id)) = current_official_account_id() else {
-        return false;
-    };
-    let Ok(account) = crate::modules::load_account(&account_id) else {
+fn cached_summary_is_fresh_for(account_id: &str) -> bool {
+    let Ok(account) = crate::modules::load_account(account_id) else {
         return false;
     };
     let Some(quota) = account.quota.as_ref() else {
@@ -210,25 +705,124 @@ fn random_fallback_interval() -> Duration {
     Duration::from_secs(seconds)
 }
 
-fn read_quota_log_count(path: &Path) -> Option<usize> {
-    let text = std::fs::read_to_string(path).ok()?;
-    Some(text.matches(QUOTA_PROCEDURE).count())
+fn suffix_for_overlap(text: &str, max_bytes: usize) -> String {
+    if max_bytes == 0 || text.is_empty() {
+        return String::new();
+    }
+    if text.len() <= max_bytes {
+        return text.to_owned();
+    }
+    let mut start = text.len() - max_bytes;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].to_owned()
 }
 
-fn log_signature(path: &Path) -> Option<(Option<SystemTime>, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    Some((meta.modified().ok(), meta.len()))
+fn poll_log_for_quota_event_with_caps(
+    path: &Path,
+    state: &mut LogTailState,
+    max_chunk_bytes: usize,
+    max_poll_bytes: usize,
+) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    let file_len = meta.len();
+    let modified = meta.modified().ok();
+
+    if !state.initialized {
+        state.initialized = true;
+        state.offset = file_len;
+        state.last_len = file_len;
+        state.last_modified = modified;
+        state.tail_overlap.clear();
+        return false;
+    }
+
+    if file_len == state.offset && file_len == state.last_len && modified == state.last_modified {
+        return false;
+    }
+
+    if file_len < state.offset {
+        state.offset = 0;
+        state.tail_overlap.clear();
+    }
+
+    state.last_len = file_len;
+    state.last_modified = modified;
+
+    if file_len <= state.offset {
+        return false;
+    }
+
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    if file.seek(SeekFrom::Start(state.offset)).is_err() {
+        return false;
+    }
+
+    let chunk_cap = max_chunk_bytes.max(1);
+    let poll_cap = max_poll_bytes.max(chunk_cap);
+    let overlap_len = QUOTA_PROCEDURE.len().saturating_sub(1);
+    let mut remaining_poll = (file_len - state.offset).min(poll_cap as u64) as usize;
+    let mut buf = vec![0u8; remaining_poll.min(chunk_cap)];
+    let mut detected = false;
+
+    while remaining_poll > 0 {
+        let to_read = remaining_poll.min(buf.len());
+        let Ok(bytes_read) = file.read(&mut buf[..to_read]) else {
+            break;
+        };
+        if bytes_read == 0 {
+            break;
+        }
+        state.offset = state.offset.saturating_add(bytes_read as u64);
+        remaining_poll = remaining_poll.saturating_sub(bytes_read);
+
+        let chunk = String::from_utf8_lossy(&buf[..bytes_read]);
+        let mut combined = String::with_capacity(state.tail_overlap.len() + chunk.len());
+        combined.push_str(&state.tail_overlap);
+        combined.push_str(&chunk);
+        if combined.contains(QUOTA_PROCEDURE) {
+            detected = true;
+        }
+        state.tail_overlap = suffix_for_overlap(&combined, overlap_len);
+    }
+
+    detected
+}
+
+fn poll_log_for_quota_event(path: &Path, state: &mut LogTailState) -> bool {
+    poll_log_for_quota_event_with_caps(path, state, MAX_LOG_CHUNK_BYTES, MAX_LOG_POLL_BYTES)
+}
+
+fn advance_log_offset_to_eof(path: &Path, state: &mut LogTailState) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return;
+    };
+    let file_len = meta.len();
+    state.initialized = true;
+    state.offset = file_len;
+    state.last_len = file_len;
+    state.last_modified = meta.modified().ok();
+    state.tail_overlap.clear();
 }
 
 async fn fetch_and_store(
     app: &AppHandle,
     client: &reqwest::Client,
+    target_account: OfficialAccountRef,
+    valid_hubs: Vec<HubCandidate>,
     trigger: &'static str,
-) -> Result<String, String> {
-    let groups = fetch_quota_groups(client).await?;
-    let account_id = tokio::task::spawn_blocking(move || apply_groups_to_current_account(groups))
-        .await
-        .map_err(|error| error.to_string())??;
+) -> Result<(String, HubCandidate), String> {
+    let (groups, matched_hub) =
+        fetch_quota_groups_from_hubs(client, &valid_hubs, &target_account.email).await?;
+    let account_id =
+        tokio::task::spawn_blocking(move || apply_groups_to_account(&target_account, groups))
+            .await
+            .map_err(|error| error.to_string())??;
     let _ = app.emit(
         "accounts:changed",
         serde_json::json!({
@@ -240,7 +834,7 @@ async fn fetch_and_store(
     crate::modules::logger::log_info(&format!(
         "[AG Official Quota] 已更新官方额度摘要: account_id={account_id}, trigger={trigger}"
     ));
-    Ok(account_id)
+    Ok((account_id, matched_hub))
 }
 
 /// Start the official-summary watcher once. In pure-switch mode the host's
@@ -266,84 +860,567 @@ pub fn ensure_started(app: AppHandle) {
             }
         };
         let log_path = language_server_log_path();
-        let mut log_signature_seen: Option<(Option<SystemTime>, u64)> = None;
-        let mut log_baseline: Option<usize> = None;
-        let mut last_fetch: Option<Instant> = None;
+        let mut log_state = LogTailState::default();
+        let mut cooldown = RefreshCooldownTracker::default();
+        let mut hub_guard = HubFreshnessGuard::default();
+        let mut rejected_hub_by_account: HashMap<String, Option<HubInstanceKey>> = HashMap::new();
+        let mut last_watch_stamp: Option<String> = None;
         let mut next_fallback = Instant::now() + random_fallback_interval();
 
         loop {
             tokio::time::sleep(LOG_TICK).await;
             let enabled = crate::modules::config::antigravity_offline_switch_mode();
-            let mut trigger: Option<&'static str> = None;
 
-            if let Some(path) = log_path.as_ref() {
-                if let Some(signature) = log_signature(path) {
-                    if log_signature_seen != Some(signature) {
-                        log_signature_seen = Some(signature);
-                        if let Some(count) = read_quota_log_count(path) {
-                            match log_baseline {
-                                None => log_baseline = Some(count),
-                                Some(previous) if count < previous => {
-                                    log_baseline = Some(count);
-                                }
-                                Some(previous) if count > previous => {
-                                    log_baseline = Some(count);
-                                    if enabled {
-                                        trigger = Some("user-view-log");
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
+            let poll_path = log_path.clone();
+            let prev_log_state = log_state.clone();
+            let poll_step = tokio::task::spawn_blocking(move || {
+                let mut state = prev_log_state;
+                let user_view_detected = match poll_path.as_deref() {
+                    Some(path) if enabled => poll_log_for_quota_event(path, &mut state),
+                    Some(path) => {
+                        advance_log_offset_to_eof(path, &mut state);
+                        false
                     }
+                    None => false,
+                };
+                let watch_stamp = if enabled {
+                    crate::modules::antigravity_credential::read_antigravity_watch_stamp()
+                } else {
+                    String::new()
+                };
+                PollStepResult {
+                    log_state: state,
+                    user_view_detected,
+                    watch_stamp,
                 }
+            })
+            .await;
+
+            let Ok(poll_step) = poll_step else {
+                log_state = LogTailState::default();
+                continue;
+            };
+            log_state = poll_step.log_state;
+
+            if !enabled {
+                continue;
             }
 
-            if enabled && Instant::now() >= next_fallback {
+            let stamp_changed = last_watch_stamp.as_deref() != Some(poll_step.watch_stamp.as_str());
+            if stamp_changed {
+                last_watch_stamp = Some(poll_step.watch_stamp);
+            }
+
+            let mut trigger: Option<&'static str> = None;
+            if poll_step.user_view_detected {
+                trigger = Some("user-view-log");
+            }
+            if Instant::now() >= next_fallback {
                 trigger = trigger.or(Some("fallback"));
             }
+
+            let needs_observation = stamp_changed || trigger.is_some();
+            if !needs_observation {
+                continue;
+            }
+
+            let observation = match tokio::task::spawn_blocking(observe_runtime_state).await {
+                Ok(Ok(obs)) => obs,
+                Ok(Err(error)) => {
+                    if let Some(current_trigger) = trigger {
+                        crate::modules::logger::log_warn(&format!(
+                            "[AG Official Quota] 读取当前官方账号失败 (trigger={current_trigger}): {error}"
+                        ));
+                        cooldown.record_failure(None, Instant::now());
+                        if current_trigger == "fallback" {
+                            next_fallback = Instant::now() + random_fallback_interval();
+                        }
+                    }
+                    continue;
+                }
+                Err(error) => {
+                    if let Some(current_trigger) = trigger {
+                        crate::modules::logger::log_warn(&format!(
+                            "[AG Official Quota] 观察官方账号状态任务失败 (trigger={current_trigger}): {error}"
+                        ));
+                        cooldown.record_failure(None, Instant::now());
+                        if current_trigger == "fallback" {
+                            next_fallback = Instant::now() + random_fallback_interval();
+                        }
+                    }
+                    continue;
+                }
+            };
+
+            hub_guard.observe_state(
+                observation.account.as_ref().map(|acc| acc.account_id.as_str()),
+                observation.hubs.first(),
+                observation.credential_updated_at,
+                observation.unified_scope_pending_restart,
+                SystemTime::now(),
+            );
 
             let Some(current_trigger) = trigger else {
                 continue;
             };
-            let memory_cache_fresh =
-                last_fetch.is_some_and(|at| at.elapsed() < MIN_FETCH_GAP);
-            let disk_cache_fresh = if memory_cache_fresh {
-                true
-            } else {
-                tokio::task::spawn_blocking(cached_summary_is_fresh)
-                    .await
-                    .unwrap_or(false)
+
+            let Some(target_account) = observation.account else {
+                let now = Instant::now();
+                if cooldown.decision_for(None, now) == CooldownDecision::Allow {
+                    crate::modules::logger::log_warn(&format!(
+                        "[AG Official Quota] 未找到与当前官方账号匹配的 Cockpit 账号，跳过本次刷新 (trigger={current_trigger})"
+                    ));
+                    cooldown.record_failure(None, now);
+                }
+                if current_trigger == "fallback" {
+                    next_fallback = Instant::now() + random_fallback_interval();
+                }
+                continue;
             };
-            if memory_cache_fresh || disk_cache_fresh {
+
+            let primary_hub_key = observation.hubs.first().map(HubCandidate::instance_key);
+            if let Some(previous_rejected) = rejected_hub_by_account.get(&target_account.account_id)
+            {
+                if primary_hub_key.is_some() && primary_hub_key != *previous_rejected {
+                    cooldown.clear_failure_for(&target_account.account_id);
+                    rejected_hub_by_account.remove(&target_account.account_id);
+                }
+            }
+
+            let now = Instant::now();
+            match cooldown.decision_for(Some(&target_account.account_id), now) {
+                CooldownDecision::SkipSuccessCooldown => {
+                    crate::modules::logger::log_info(&format!(
+                        "[AG Official Quota] 命中缓存，跳过本次刷新 (account_id={}, trigger={current_trigger}, cooldown=10min)",
+                        target_account.account_id
+                    ));
+                    if current_trigger == "fallback" {
+                        next_fallback = Instant::now() + random_fallback_interval();
+                    }
+                    continue;
+                }
+                CooldownDecision::SkipFailureBackoff => {
+                    crate::modules::logger::log_info(&format!(
+                        "[AG Official Quota] 处于失败退避窗口，跳过本次刷新 (account_id={}, trigger={current_trigger}, backoff={}s)",
+                        target_account.account_id,
+                        FAILURE_BACKOFF.as_secs()
+                    ));
+                    if current_trigger == "fallback" {
+                        next_fallback = Instant::now() + random_fallback_interval();
+                    }
+                    continue;
+                }
+                CooldownDecision::Allow => {}
+            }
+
+            let disk_check_id = target_account.account_id.clone();
+            let disk_cache_fresh =
+                tokio::task::spawn_blocking(move || cached_summary_is_fresh_for(&disk_check_id))
+                    .await
+                    .unwrap_or(false);
+            if disk_cache_fresh {
                 crate::modules::logger::log_info(&format!(
-                    "[AG Official Quota] 命中缓存，跳过本次刷新 (trigger={current_trigger}, cooldown=10min)"
+                    "[AG Official Quota] 命中磁盘缓存，跳过本次刷新 (account_id={}, trigger={current_trigger}, cooldown=10min)",
+                    target_account.account_id
                 ));
                 if current_trigger == "fallback" {
                     next_fallback = Instant::now() + random_fallback_interval();
                 }
                 continue;
             }
-            last_fetch = Some(Instant::now());
-            if let Err(error) = fetch_and_store(&app, &client, current_trigger).await {
-                crate::modules::logger::log_warn(&format!(
-                    "[AG Official Quota] 获取官方额度摘要失败 (trigger={current_trigger}): {error}"
-                ));
+
+            let mut valid_hubs = Vec::new();
+            let mut last_guard_rejection: Option<String> = None;
+            for hub in observation.hubs {
+                match hub_guard.verify_hub_for_account(
+                    &hub,
+                    &target_account.account_id,
+                    observation.credential_updated_at,
+                    observation.unified_scope_pending_restart,
+                ) {
+                    Ok(()) => valid_hubs.push(hub),
+                    Err(reason) => last_guard_rejection = Some(reason),
+                }
             }
 
-            // The RPC itself also writes RetrieveUserQuotaSummary to
-            // language_server.log. Read the new count before the next poll so
-            // our own call cannot re-trigger the watcher.
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            if let Some(path) = log_path.as_ref() {
-                if let Some(signature) = log_signature(path) {
-                    log_signature_seen = Some(signature);
-                    if let Some(count) = read_quota_log_count(path) {
-                        log_baseline = Some(count);
+            if valid_hubs.is_empty() {
+                if let Some(reason) = last_guard_rejection {
+                    crate::modules::logger::log_warn(&format!(
+                        "[AG Official Quota] 跳过过期的本地 hub 额度同步，避免跨账号污染 (account_id={}, trigger={current_trigger}): {reason}",
+                        target_account.account_id
+                    ));
+                    rejected_hub_by_account
+                        .insert(target_account.account_id.clone(), primary_hub_key);
+                } else {
+                    crate::modules::logger::log_warn(&format!(
+                        "[AG Official Quota] 获取官方额度摘要失败 (account_id={}, trigger={current_trigger}): 未找到 Antigravity language server hub 文件",
+                        target_account.account_id
+                    ));
+                }
+                cooldown.record_failure(Some(&target_account.account_id), Instant::now());
+                if current_trigger == "fallback" {
+                    next_fallback = Instant::now() + random_fallback_interval();
+                }
+                continue;
+            }
+
+            let target_account_id = target_account.account_id.clone();
+            match fetch_and_store(&app, &client, target_account, valid_hubs, current_trigger).await
+            {
+                Ok((account_id, matched_hub)) => {
+                    cooldown.record_success(&account_id, Instant::now());
+                    hub_guard.record_hub_verified_for_account(&matched_hub, &account_id);
+                    rejected_hub_by_account.remove(&account_id);
+                    next_fallback = Instant::now() + random_fallback_interval();
+                }
+                Err(error) => {
+                    crate::modules::logger::log_warn(&format!(
+                        "[AG Official Quota] 获取官方额度摘要失败 (account_id={target_account_id}, trigger={current_trigger}): {error}"
+                    ));
+                    cooldown.record_failure(Some(&target_account_id), Instant::now());
+                    if current_trigger == "fallback" {
+                        next_fallback = Instant::now() + random_fallback_interval();
                     }
                 }
             }
-            next_fallback = Instant::now() + random_fallback_interval();
+
+            // The RPC itself also writes RetrieveUserQuotaSummary to
+            // language_server.log. Advance the byte offset to EOF inside
+            // spawn_blocking so our own call cannot re-trigger the watcher.
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if let Some(path) = log_path.clone() {
+                let prev_state = log_state.clone();
+                if let Ok(updated_state) = tokio::task::spawn_blocking(move || {
+                    let mut state = prev_state;
+                    advance_log_offset_to_eof(&path, &mut state);
+                    state
+                })
+                .await
+                {
+                    log_state = updated_state;
+                }
+            }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+
+    fn sample_hub(
+        name: &str,
+        pid: Option<u32>,
+        started_at: Option<SystemTime>,
+        subclient_type: Option<&str>,
+    ) -> HubCandidate {
+        HubCandidate {
+            path: PathBuf::from(name),
+            pid,
+            started_at,
+            subclient_type: subclient_type.map(str::to_owned),
+            http_port: 55463,
+            csrf_token: "test-csrf".to_owned(),
+        }
+    }
+
+    #[test]
+    fn log_tailer_baseline_sets_offset_without_triggering_on_existing_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("language_server.log");
+        let existing = format!("old line 1\nold {QUOTA_PROCEDURE} line\n");
+        fs::write(&path, &existing).unwrap();
+
+        let mut state = LogTailState::default();
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+        assert!(state.initialized);
+        assert_eq!(state.offset, existing.len() as u64);
+        assert_eq!(state.last_len, existing.len() as u64);
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+    }
+
+    #[test]
+    fn log_tailer_detects_appended_quota_event_and_ignores_unrelated_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("language_server.log");
+        fs::write(&path, "initial line\n").unwrap();
+
+        let mut state = LogTailState::default();
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+
+        {
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(file, "unrelated heartbeat message").unwrap();
+        }
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+
+        {
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(
+                file,
+                "INFO handled /exa.language_server_pb.LanguageServerService/{QUOTA_PROCEDURE}"
+            )
+            .unwrap();
+        }
+        assert!(poll_log_for_quota_event(&path, &mut state));
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+    }
+
+    #[test]
+    fn log_tailer_handles_split_token_across_appends_and_chunks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("language_server.log");
+        fs::write(&path, "boot\n").unwrap();
+
+        let mut state = LogTailState::default();
+        assert!(!poll_log_for_quota_event_with_caps(&path, &mut state, 16, 64));
+
+        let (first_half, second_half) = QUOTA_PROCEDURE.split_at(10);
+        {
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            write!(file, "prefix {first_half}").unwrap();
+        }
+        assert!(!poll_log_for_quota_event_with_caps(&path, &mut state, 16, 64));
+
+        {
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(file, "{second_half} suffix").unwrap();
+        }
+        assert!(poll_log_for_quota_event_with_caps(&path, &mut state, 16, 64));
+    }
+
+    #[test]
+    fn log_tailer_resets_offset_on_truncation_or_rotation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("language_server.log");
+        fs::write(&path, "a".repeat(512)).unwrap();
+
+        let mut state = LogTailState::default();
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+        assert_eq!(state.offset, 512);
+
+        let rotated = format!("rotated {QUOTA_PROCEDURE}\n");
+        fs::write(&path, &rotated).unwrap();
+        assert!(poll_log_for_quota_event(&path, &mut state));
+        assert_eq!(state.offset, rotated.len() as u64);
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+    }
+
+    #[test]
+    fn log_tailer_self_write_advance_skips_own_rpc_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("language_server.log");
+        fs::write(&path, "start\n").unwrap();
+
+        let mut state = LogTailState::default();
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+
+        {
+            let mut file = OpenOptions::new().append(true).open(&path).unwrap();
+            writeln!(file, "self rpc {QUOTA_PROCEDURE}").unwrap();
+        }
+        advance_log_offset_to_eof(&path, &mut state);
+        assert!(!poll_log_for_quota_event(&path, &mut state));
+    }
+
+    #[test]
+    fn cooldown_isolates_accounts_so_switch_refreshes_immediately() {
+        let mut tracker = RefreshCooldownTracker::default();
+        let t0 = Instant::now();
+
+        assert_eq!(tracker.decision_for(Some("acc-a"), t0), CooldownDecision::Allow);
+        tracker.record_success("acc-a", t0);
+
+        let t1 = t0 + Duration::from_secs(60);
+        assert_eq!(
+            tracker.decision_for(Some("acc-a"), t1),
+            CooldownDecision::SkipSuccessCooldown
+        );
+        assert_eq!(
+            tracker.decision_for(Some("acc-b"), t1),
+            CooldownDecision::Allow
+        );
+
+        let t_after = t0 + MIN_FETCH_GAP;
+        assert_eq!(
+            tracker.decision_for(Some("acc-a"), t_after),
+            CooldownDecision::Allow
+        );
+    }
+
+    #[test]
+    fn cooldown_failure_uses_short_backoff_without_locking_ten_min_window() {
+        let mut tracker = RefreshCooldownTracker::default();
+        let t0 = Instant::now();
+
+        tracker.record_failure(Some("acc-a"), t0);
+        assert_eq!(
+            tracker.decision_for(Some("acc-a"), t0 + Duration::from_secs(10)),
+            CooldownDecision::SkipFailureBackoff
+        );
+        assert_eq!(
+            tracker.decision_for(Some("acc-b"), t0 + Duration::from_secs(10)),
+            CooldownDecision::Allow
+        );
+        assert_eq!(
+            tracker.decision_for(Some("acc-a"), t0 + FAILURE_BACKOFF),
+            CooldownDecision::Allow
+        );
+
+        tracker.record_success("acc-a", t0 + FAILURE_BACKOFF);
+        assert_eq!(
+            tracker.decision_for(Some("acc-a"), t0 + FAILURE_BACKOFF + Duration::from_secs(5)),
+            CooldownDecision::SkipSuccessCooldown
+        );
+    }
+
+    #[test]
+    fn response_email_verification_rejects_mismatch_and_allows_match_or_absent() {
+        let no_email = serde_json::json!({ "response": { "groups": [] } });
+        assert!(verify_response_email(&no_email, &no_email["response"], "user@example.com").is_ok());
+
+        let matching = serde_json::json!({
+            "response": {
+                "userEmail": "USER@example.com",
+                "groups": []
+            }
+        });
+        assert!(
+            verify_response_email(&matching, &matching["response"], "user@example.com").is_ok()
+        );
+
+        let mismatched_top = serde_json::json!({
+            "response": {
+                "accountEmail": "old@example.com",
+                "groups": []
+            }
+        });
+        assert!(
+            verify_response_email(
+                &mismatched_top,
+                &mismatched_top["response"],
+                "new@example.com"
+            )
+            .is_err()
+        );
+
+        let mismatched_nested = serde_json::json!({
+            "userStatus": { "email": "old@example.com" },
+            "response": { "groups": [] }
+        });
+        assert!(
+            verify_response_email(
+                &mismatched_nested,
+                &mismatched_nested["response"],
+                "new@example.com"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn hub_freshness_guard_rejects_stale_hub_after_account_switch_until_restart() {
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let t_switch = t0 + Duration::from_secs(300);
+        let t_restart = t_switch + Duration::from_secs(5);
+
+        let old_hub = sample_hub("hub_1.json", Some(1001), Some(t0), Some("hub"));
+        let new_hub = sample_hub("hub_2.json", Some(2002), Some(t_restart), Some("hub"));
+
+        let mut guard = HubFreshnessGuard::default();
+        guard.observe_state(Some("acc-a"), Some(&old_hub), Some(t0), false, t0);
+        assert!(guard
+            .verify_hub_for_account(&old_hub, "acc-a", Some(t0), false)
+            .is_ok());
+
+        // Account switched to acc-b while old_hub is still running.
+        guard.observe_state(
+            Some("acc-b"),
+            Some(&old_hub),
+            Some(t_switch),
+            true,
+            t_switch + Duration::from_secs(1),
+        );
+        assert!(guard
+            .verify_hub_for_account(&old_hub, "acc-b", Some(t_switch), true)
+            .is_err());
+
+        // Once Antigravity restarts with a new hub after the switch, acc-b is allowed.
+        assert!(guard
+            .verify_hub_for_account(&new_hub, "acc-b", Some(t_switch), false)
+            .is_ok());
+        guard.record_hub_verified_for_account(&new_hub, "acc-b");
+        assert!(guard
+            .verify_hub_for_account(&new_hub, "acc-b", Some(t_switch), false)
+            .is_ok());
+    }
+
+    #[test]
+    fn hub_freshness_guard_allows_same_account_oauth_token_refresh_without_false_positive() {
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let t_oauth_refresh = t0 + Duration::from_secs(3300);
+
+        let hub = sample_hub("hub_1.json", Some(1001), Some(t0), Some("hub"));
+        let mut guard = HubFreshnessGuard::default();
+
+        guard.observe_state(Some("acc-a"), Some(&hub), Some(t0), false, t0);
+        // Credential updated an hour later by OAuth refresh while account stayed acc-a
+        // and credential-user-scope remained intact.
+        guard.observe_state(
+            Some("acc-a"),
+            Some(&hub),
+            Some(t_oauth_refresh),
+            false,
+            t_oauth_refresh,
+        );
+        assert!(guard
+            .verify_hub_for_account(&hub, "acc-a", Some(t_oauth_refresh), false)
+            .is_ok());
+    }
+
+    #[test]
+    fn hub_freshness_guard_rejects_unrestarted_unified_switch_on_cold_start() {
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let t_switch = t0 + Duration::from_secs(120);
+
+        let stale_hub = sample_hub("hub_old.json", Some(1001), Some(t0), Some("hub"));
+        let mut guard = HubFreshnessGuard::default();
+
+        // Cockpit started after a unified switch cleared credential-user-scope,
+        // while the old hub predating the credential write is still running.
+        guard.observe_state(
+            Some("acc-b"),
+            Some(&stale_hub),
+            Some(t_switch),
+            true,
+            t_switch + Duration::from_secs(2),
+        );
+        assert!(guard
+            .verify_hub_for_account(&stale_hub, "acc-b", Some(t_switch), true)
+            .is_err());
+
+        // Legacy hubs without subclientType are not falsely blocked by scope absence.
+        let legacy_hub = sample_hub("hub_legacy.json", Some(1002), Some(t0), None);
+        assert!(guard
+            .verify_hub_for_account(&legacy_hub, "acc-b", Some(t_switch), true)
+            .is_ok());
+    }
+
+    #[test]
+    fn resolve_hub_started_at_prefers_subsecond_file_time_when_close_to_pid_start() {
+        let pid_ts = UNIX_EPOCH + Duration::from_secs(1_700_000_010);
+        let file_ts_close = pid_ts + Duration::from_millis(600);
+        assert_eq!(
+            resolve_hub_started_at(Some(file_ts_close), Some(pid_ts)),
+            Some(file_ts_close)
+        );
+
+        let file_ts_touched_later = pid_ts + Duration::from_secs(30);
+        assert_eq!(
+            resolve_hub_started_at(Some(file_ts_touched_later), Some(pid_ts)),
+            Some(pid_ts)
+        );
+    }
 }

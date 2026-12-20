@@ -146,9 +146,19 @@ if ($record.target -ne $target) { throw "Unexpected snapshot target: $($record.t
     [uint32]$record.persist,
     [uint32]$record.type
 )
-$scopeSnapshot = Join-Path $Path 'credential-user-scope.txt'
-if (Test-Path -LiteralPath $scopeSnapshot) {
-    Copy-Item -LiteralPath $scopeSnapshot -Destination $scopeFile -Force
+# Align with antigravity_desktop_storage::clear_credential_user_scope():
+# Never restore a potentially stale credential-user-scope pointer from an old snapshot;
+# remove any stale pointer so Antigravity Desktop resolves the applied login on startup.
+$scopeCandidates = @(
+    $scopeFile,
+    (Join-Path $env:APPDATA 'Antigravity IDE\credential-user-scope')
+)
+$scopeRemoved = 0
+foreach ($candidateScope in $scopeCandidates) {
+    if (Test-Path -LiteralPath $candidateScope) {
+        Remove-Item -LiteralPath $candidateScope -Force
+        $scopeRemoved++
+    }
 }
 $sessionSnapshot = Join-Path $Path 'antigravity-unified-session'
 $sessionMarkerSource = 'present'
@@ -163,4 +173,4 @@ if (Test-Path -LiteralPath $sessionSnapshot) {
 if (-not (Test-Path -LiteralPath $unifiedSessionFile)) {
     throw "Unified session marker missing after apply: $unifiedSessionFile"
 }
-Write-Output "applied=$Path account=$(Get-MaskedEmail ([string]$json.id_token_email)) sha256=$hash unified_session_marker=$sessionMarkerSource"
+Write-Output "applied=$Path account=$(Get-MaskedEmail ([string]$json.id_token_email)) sha256=$hash unified_session_marker=$sessionMarkerSource credential_user_scope_removed=$scopeRemoved"
