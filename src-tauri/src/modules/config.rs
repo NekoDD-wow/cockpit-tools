@@ -160,9 +160,6 @@ pub struct UserConfig {
     /// 自动刷新间隔（分钟），-1 表示禁用
     #[serde(default = "default_auto_refresh")]
     pub auto_refresh_minutes: i32,
-    /// 仅通过 agy 查询 Antigravity 配额，不回退旧接口或补查订阅等级。
-    #[serde(default)]
-    pub antigravity_quota_agy_only: bool,
     /// 纯切号（离线）模式：只做本地凭据写入和官方客户端启动；不发起 Antigravity
     /// 配额查询、旧接口回退、令牌刷新、唤醒、检测或自动切号。Fork 默认开启。
     #[serde(default = "default_antigravity_offline_switch_mode")]
@@ -1489,7 +1486,6 @@ impl Default for UserConfig {
             reduced_motion_enabled: default_reduced_motion_enabled(),
             ui_scale: default_ui_scale(),
             auto_refresh_minutes: default_auto_refresh(),
-            antigravity_quota_agy_only: false,
             antigravity_offline_switch_mode: default_antigravity_offline_switch_mode(),
             codex_auto_refresh_minutes: default_codex_auto_refresh(),
             codex_auto_refresh_plan_types: default_codex_auto_refresh_plan_types(),
@@ -2939,13 +2935,6 @@ pub(super) fn menu_bar_left_click_opens_main_window() -> bool {
     get_runtime_state()
         .read()
         .is_ok_and(|state| state.user_config.menu_bar_left_click_opens_main_window)
-}
-
-pub(super) fn antigravity_quota_agy_only() -> bool {
-    get_runtime_state()
-        .read()
-        .map(|state| state.user_config.antigravity_quota_agy_only)
-        .unwrap_or(false)
 }
 
 /// 纯切号（离线）模式：宿主不对 Antigravity 发起任何网络请求。

@@ -680,13 +680,31 @@ fn current_official_account() -> Result<Option<OfficialAccountRef>, String> {
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
     });
-    let Some(email) = email else {
-        return Ok(None);
-    };
     let accounts = crate::modules::list_accounts()?;
+    if let Some(email) = email {
+        if let Some(account) = accounts
+            .iter()
+            .find(|account| account.email.trim().eq_ignore_ascii_case(&email))
+        {
+            return Ok(Some(OfficialAccountRef {
+                account_id: account.id.clone(),
+                email: account.email.clone(),
+            }));
+        }
+    }
+    let live_refresh = credential.refresh_token.trim();
+    if live_refresh.is_empty() {
+        return Ok(None);
+    }
     Ok(accounts
         .into_iter()
-        .find(|account| account.email.trim().eq_ignore_ascii_case(&email))
+        .find(|account| {
+            account.token.refresh_token.trim() == live_refresh
+                || account
+                    .alternate_login
+                    .as_ref()
+                    .is_some_and(|alt| alt.refresh_token.trim() == live_refresh)
+        })
         .map(|account| OfficialAccountRef {
             account_id: account.id,
             email: account.email,
