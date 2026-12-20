@@ -677,6 +677,21 @@ fn apply_groups_to_account(
     let account = crate::modules::load_account(&current_account.account_id)?;
     let now = chrono::Utc::now().timestamp();
     let mut quota = account.quota.clone().unwrap_or_else(QuotaData::new);
+    // The UI checks window-level `models` entries before falling back to the
+    // summary groups. Refresh any existing summary-window rows in place so
+    // previous values cannot mask the freshly fetched official summary.
+    for group in &groups {
+        for window in &group.windows {
+            let canonical = window.canonical_id();
+            for model in &mut quota.models {
+                if model.name == window.id || model.name == canonical {
+                    model.percentage = window.percentage;
+                    model.reset_time = window.reset_time.clone();
+                    model.summary_exhausted = window.summary_exhausted;
+                }
+            }
+        }
+    }
     quota.quota_summary_groups = Some(groups);
     quota.quota_summary_stale = false;
     quota.quota_summary_updated_at = Some(now);
