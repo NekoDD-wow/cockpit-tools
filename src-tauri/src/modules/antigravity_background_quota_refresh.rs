@@ -122,6 +122,9 @@ async fn drain_imports<F: std::future::Future<Output = ()>>(
 }
 
 pub(crate) fn schedule(app: &AppHandle, ids: impl IntoIterator<Item = String>, trigger: Trigger) {
+    if crate::modules::config::antigravity_offline_switch_mode() {
+        return;
+    }
     let (queue, reason) = match trigger {
         Trigger::Wakeup => (&*WAKEUP_QUEUE, "wakeup-quota-refresh"),
         Trigger::OAuth => (&*OAUTH_QUEUE, "oauth-quota-refresh"),

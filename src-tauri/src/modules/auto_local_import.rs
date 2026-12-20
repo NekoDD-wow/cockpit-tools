@@ -425,8 +425,11 @@ fn import_antigravity() -> ImportFuture {
             return Ok(false);
         };
 
-        let imported_account =
-            import::import_from_refresh_token(refresh_token, "Antigravity 本地凭据").await?;
+        let imported_account = if config::antigravity_offline_switch_mode() {
+            import::import_offline_from_preferred_credential("Antigravity 本地凭据").await?
+        } else {
+            import::import_from_refresh_token(refresh_token, "Antigravity 本地凭据").await?
+        };
         let account_id = imported_account.id;
         let _ = tokio::task::spawn_blocking(move || {
             account::active_sync::sync_external_antigravity_active_account(

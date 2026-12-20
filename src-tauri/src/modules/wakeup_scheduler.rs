@@ -477,6 +477,9 @@ pub fn sync_state(
 }
 
 pub fn trigger_startup_tasks_if_needed(app: AppHandle) {
+    if crate::modules::config::antigravity_offline_switch_mode() {
+        return;
+    }
     let has_startup_tasks = {
         let guard = lock_or_recover(state(), "wakeup state lock");
         guard.enabled
@@ -534,6 +537,9 @@ pub fn ensure_started(app: AppHandle) {
 }
 
 pub async fn run_enabled_tasks_now(app: &AppHandle, trigger_source: &str) -> usize {
+    if crate::modules::config::antigravity_offline_switch_mode() {
+        return 0;
+    }
     let snapshot = {
         let guard = lock_or_recover(state(), "wakeup state lock");
         guard.clone()
@@ -1337,6 +1343,9 @@ async fn handle_weekly_reset_task(app: &AppHandle, task: &WakeupTask, now: i64, 
 }
 
 async fn run_scheduler_once(app: &AppHandle) {
+    if crate::modules::config::antigravity_offline_switch_mode() {
+        return;
+    }
     let snapshot = {
         let guard = lock_or_recover(state(), "wakeup state lock");
         guard.clone()

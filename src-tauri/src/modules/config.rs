@@ -163,6 +163,10 @@ pub struct UserConfig {
     /// 仅通过 agy 查询 Antigravity 配额，不回退旧接口或补查订阅等级。
     #[serde(default)]
     pub antigravity_quota_agy_only: bool,
+    /// 纯切号（离线）模式：只做本地凭据写入和官方客户端启动；不发起 Antigravity
+    /// 配额查询、旧接口回退、令牌刷新、唤醒、检测或自动切号。Fork 默认开启。
+    #[serde(default = "default_antigravity_offline_switch_mode")]
+    pub antigravity_offline_switch_mode: bool,
     /// Codex 自动刷新间隔（分钟），-1 表示禁用
     #[serde(default = "default_codex_auto_refresh")]
     pub codex_auto_refresh_minutes: i32,
@@ -1103,6 +1107,9 @@ fn default_auto_import_from_local_enabled() -> bool {
 fn default_antigravity_startup_wakeup_enabled() -> bool {
     false
 }
+fn default_antigravity_offline_switch_mode() -> bool {
+    true
+}
 fn default_antigravity_startup_wakeup_delay_seconds() -> i32 {
     0
 }
@@ -1483,6 +1490,7 @@ impl Default for UserConfig {
             ui_scale: default_ui_scale(),
             auto_refresh_minutes: default_auto_refresh(),
             antigravity_quota_agy_only: false,
+            antigravity_offline_switch_mode: default_antigravity_offline_switch_mode(),
             codex_auto_refresh_minutes: default_codex_auto_refresh(),
             codex_auto_refresh_plan_types: default_codex_auto_refresh_plan_types(),
             codex_sync_wsl: default_codex_sync_wsl(),
@@ -2938,6 +2946,14 @@ pub(super) fn antigravity_quota_agy_only() -> bool {
         .read()
         .map(|state| state.user_config.antigravity_quota_agy_only)
         .unwrap_or(false)
+}
+
+/// 纯切号（离线）模式：宿主不对 Antigravity 发起任何网络请求。
+pub(crate) fn antigravity_offline_switch_mode() -> bool {
+    get_runtime_state()
+        .read()
+        .map(|state| state.user_config.antigravity_offline_switch_mode)
+        .unwrap_or(true)
 }
 
 pub(crate) fn get_codex_proxy_direct_hosts() -> Vec<String> {

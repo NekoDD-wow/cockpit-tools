@@ -92,6 +92,7 @@ pub struct GeneralConfig {
     /// 自动刷新间隔（分钟），-1 表示禁用
     pub auto_refresh_minutes: i32,
     pub antigravity_quota_agy_only: bool,
+    pub antigravity_offline_switch_mode: bool,
     /// Codex 自动刷新间隔（分钟），-1 表示禁用
     pub codex_auto_refresh_minutes: i32,
     pub codex_auto_refresh_plan_types: Vec<String>,
@@ -1319,6 +1320,7 @@ fn is_general_config_patch_field(key: &str) -> bool {
             | "ui_scale"
             | "auto_refresh_minutes"
             | "antigravity_quota_agy_only"
+            | "antigravity_offline_switch_mode"
             | "codex_auto_refresh_minutes"
             | "codex_auto_refresh_plan_types"
             | "codex_sync_wsl"
@@ -1752,6 +1754,21 @@ mod antigravity_quota_query_tests {
             apply_general_config_updates(&mut config, &updates).unwrap();
             config = serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
             assert_eq!(config.antigravity_quota_agy_only, enabled);
+        }
+    }
+
+    #[test]
+    fn offline_switch_mode_defaults_on_and_round_trips_through_settings() {
+        let key = "antigravity_offline_switch_mode";
+        let mut saved = serde_json::to_value(UserConfig::default()).unwrap();
+        assert_eq!(saved.as_object_mut().unwrap().remove(key), Some(true.into()));
+        let mut config: UserConfig = serde_json::from_value(saved).unwrap();
+        assert!(config.antigravity_offline_switch_mode);
+        for enabled in [false, true] {
+            let updates = JsonMap::from_iter([(key.to_owned(), enabled.into())]);
+            apply_general_config_updates(&mut config, &updates).unwrap();
+            config = serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+            assert_eq!(config.antigravity_offline_switch_mode, enabled);
         }
     }
 

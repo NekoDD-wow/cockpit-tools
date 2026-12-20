@@ -1795,6 +1795,9 @@ pub async fn trigger_wakeup(
     cancel_scope_id: Option<&str>,
     transport_mode: Option<WakeupTransportMode>,
 ) -> Result<WakeupResponse, String> {
+    if crate::modules::config::antigravity_offline_switch_mode() {
+        return Err("纯切号模式已开启：跳过 Antigravity 唤醒请求".into());
+    }
     let mode = resolve_wakeup_transport_mode(transport_mode);
     let cancel_rx = get_wakeup_cancel_receiver(cancel_scope_id)?;
     if mode != WakeupTransportMode::Acp {
@@ -2073,6 +2076,9 @@ async fn fetch_available_models_for_token(
 
 /// 获取可用模型列表（用于唤醒配置）
 pub async fn fetch_available_models() -> Result<Vec<AvailableModel>, String> {
+    if crate::modules::config::antigravity_offline_switch_mode() {
+        return Err("纯切号模式已开启：跳过 Antigravity 请求".into());
+    }
     let all_accounts = modules::list_accounts()?;
     if all_accounts.is_empty() {
         return Err("未找到可用账号".to_string());

@@ -1186,6 +1186,10 @@ fn save_account_quota(mut account: Account, mut quota: QuotaData) -> Result<(), 
 }
 
 pub(super) async fn refresh_account_quota_in_background(account_id: String) -> Result<(), String> {
+    if modules::config::antigravity_offline_switch_mode() {
+        modules::logger::log_info("[纯切号] 跳过 Antigravity 后台配额刷新");
+        return Ok(());
+    }
     let mut account = tokio::task::spawn_blocking(move || load_account(&account_id))
         .await
         .map_err(|error| error.to_string())??;
@@ -2450,6 +2454,17 @@ pub async fn refresh_all_quotas_logic(
     use std::sync::Arc;
     use tokio::sync::Semaphore;
 
+    if modules::config::antigravity_offline_switch_mode() {
+        modules::logger::log_info("[纯切号] 跳过 Antigravity 配额批量刷新");
+        return Ok(RefreshStats {
+            total: 0,
+            success: 0,
+            failed: 0,
+            details: Vec::new(),
+            refreshed_account_ids: std::collections::HashSet::new(),
+        });
+    }
+
     // 自动刷新与手动单账号刷新保持相同的请求节奏，避免多个账号同时触发
     // loadCodeAssist/fetchAvailableModels/retrieveUserQuotaSummary，导致服务端
     // 短时限流或网络连接争用。手动批量刷新仍保留较高并发，避免改变用户主动
@@ -2650,6 +2665,11 @@ pub async fn fetch_quota_with_fresh_token(
     account: &mut Account,
     skip_cache: bool,
 ) -> crate::error::AppResult<QuotaData> {
+    if modules::config::antigravity_offline_switch_mode() {
+        return Err(crate::error::AppError::Account(
+            "纯切号模式已开启：跳过 Antigravity 配额查询，所有请求交由官方客户端处理".into(),
+        ));
+    }
     let started_at = chrono::Utc::now().timestamp_micros();
     let agy_only = modules::config::antigravity_quota_agy_only();
     let launch_proxy = modules::antigravity_proxy::launch_proxy(&account.id)
@@ -3242,6 +3262,10 @@ async fn prepare_with_project_policy(account_id: &str, writes_state_db: Option<b
             .await
             .map_err(|error| error.to_string())??
     };
+    if modules::config::antigravity_offline_switch_mode() {
+        ag_diag::event(format_args!("stage=offline_switch token_refresh=skipped project_probe=skipped"));
+        return Ok(account);
+    }
     let original_token = account.token.clone();
     ag_diag::event(format_args!("stage=token expired={} refresh_present={}",
         original_token.expiry_timestamp <= chrono::Utc::now().timestamp(),

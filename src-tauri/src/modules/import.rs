@@ -332,6 +332,18 @@ pub async fn import_from_old_tools_logic() -> Result<Vec<models::Account>, Strin
 pub async fn import_from_desktop_logic() -> Result<models::Account, String> {
     use modules::antigravity_legacy_instance::{resolve_auth_mode, AntigravityDesktopAuthMode};
 
+    if modules::config::antigravity_offline_switch_mode() {
+        let credential = tokio::task::spawn_blocking(
+            modules::antigravity_credential::read_antigravity_desktop_credential,
+        )
+        .await
+        .map_err(|error| format!("读取 Antigravity 登录状态失败: {error}"))??;
+        let credential = credential.ok_or_else(|| {
+            "未找到登录状态，请确保 Antigravity 桌面客户端已登录".to_string()
+        })?;
+        return import_offline_credential(credential, "Antigravity 桌面客户端").await;
+    }
+
     let refresh_token = tokio::task::spawn_blocking(|| match resolve_auth_mode() {
         AntigravityDesktopAuthMode::LegacyStateDb => {
             let path = modules::antigravity_paths::legacy_state_db_path()?;
@@ -364,10 +376,90 @@ pub async fn import_from_local_logic() -> Result<models::Account, String> {
     })
     .await
     .map_err(|error| format!("读取 Antigravity IDE 登录状态失败: {error}"))??;
+    if modules::config::antigravity_offline_switch_mode() {
+        let credential = credential.ok_or_else(|| {
+            "纯切号模式已开启：仅支持导入官方客户端当前完整凭据，未找到可用的 access_token".to_string()
+        })?;
+        return import_offline_credential(credential, "Antigravity IDE 系统凭据").await;
+    }
     if let Some(credential) = credential {
         return import_from_refresh_token(credential.refresh_token, "Antigravity IDE 系统凭据").await;
     }
     import_from_local_state_db_logic().await
+}
+
+/// 纯切号（离线）模式：直接使用官方客户端落盘的 access_token / expiry / id_token，
+/// 不调用 Google OAuth 刷新或 userinfo，也不触发配额查询。过期 token 由官方客户端自行刷新。
+pub(crate) async fn import_offline_credential(
+    credential: modules::antigravity_credential::AntigravitySystemCredential,
+    source_label: &str,
+) -> Result<models::Account, String> {
+    let source_label = source_label.to_string();
+    let account = tokio::task::spawn_blocking(move || -> Result<models::Account, String> {
+        let access_token = credential
+            .access_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                format!("{source_label}凭据中没有可用的 access_token，请先在官方客户端重新登录")
+            })?;
+        let email = credential
+            .verified_email()
+            .or_else(|| {
+                credential
+                    .id_token_email
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+            })
+            .ok_or_else(|| format!("无法从{source_label}凭据识别账号邮箱，请在官方客户端重新登录"))?;
+        let now = chrono::Utc::now().timestamp();
+        let expiry_timestamp = credential
+            .expiry
+            .as_deref()
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw.trim()).ok())
+            .map(|time| time.timestamp())
+            .unwrap_or(now);
+        let mut token = models::TokenData::new(
+            access_token.to_string(),
+            credential.refresh_token.clone(),
+            expiry_timestamp.saturating_sub(now).max(0),
+            Some(email.clone()),
+            None,
+            None,
+        );
+        token.expiry_timestamp = expiry_timestamp;
+        token.token_type = credential
+            .token_type
+            .clone()
+            .unwrap_or_else(|| "Bearer".to_string());
+        token.id_token = credential.id_token.clone();
+        let account = modules::upsert_account(email.clone(), None, token)?;
+        modules::logger::log_info(&format!(
+            "本地账号离线导入成功: {} (source={}, expiry={})",
+            email, source_label, expiry_timestamp
+        ));
+        Ok(account)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    modules::websocket::broadcast_data_changed("import_from_local");
+    Ok(account)
+}
+
+pub(crate) async fn import_offline_from_preferred_credential(
+    source_label: &str,
+) -> Result<models::Account, String> {
+    let credential = tokio::task::spawn_blocking(
+        modules::antigravity_credential::read_preferred_antigravity_credential,
+    )
+    .await
+    .map_err(|error| format!("读取 Antigravity 登录状态失败: {error}"))??;
+    let credential = credential
+        .ok_or_else(|| "未找到 Antigravity 客户端登录状态，请先登录官方客户端".to_string())?;
+    import_offline_credential(credential, source_label).await
 }
 
 pub(crate) async fn import_from_refresh_token(
@@ -415,6 +507,9 @@ pub(crate) async fn import_from_refresh_token(
 }
 
 pub(super) async fn import_from_local_state_db_logic() -> Result<models::Account, String> {
+    if modules::config::antigravity_offline_switch_mode() {
+        return Err("纯切号模式已开启：旧版 state.vscdb 只有 refresh_token，无法离线导入；请在官方客户端重新登录并导入其完整凭据".to_string());
+    }
     modules::logger::log_info("开始从本地 Antigravity IDE 客户端导入...");
     let refresh_token = tokio::task::spawn_blocking(|| {
         let path = modules::db::get_db_path()?;

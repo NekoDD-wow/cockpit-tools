@@ -613,6 +613,9 @@ async fn run_auto_switch_for_runtime_target(
     app: &AppHandle,
     runtime_target: Option<&str>,
 ) -> Result<Option<models::Account>, String> {
+    if modules::config::antigravity_offline_switch_mode() {
+        return Ok(None);
+    }
     if !modules::config::get_user_config().auto_switch_enabled {
         return Ok(None);
     }

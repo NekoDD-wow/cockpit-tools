@@ -306,6 +306,9 @@ pub async fn run_batch(
     prompt: &str,
     max_output_tokens: u32,
 ) -> Result<WakeupVerificationBatchResult, String> {
+    if crate::modules::config::antigravity_offline_switch_mode() {
+        return Err("纯切号模式已开启：跳过 Antigravity 账号检测".into());
+    }
     let mut deduped_ids = Vec::new();
     let mut seen = HashSet::new();
     for raw in account_ids {

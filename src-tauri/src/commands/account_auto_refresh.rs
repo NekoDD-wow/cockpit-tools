@@ -180,7 +180,7 @@ pub(crate) async fn run(app: AppHandle) {
             continue;
         }
         let full_minutes = modules::config::get_user_config().auto_refresh_minutes;
-        if full_minutes <= 0 {
+        if full_minutes <= 0 || modules::config::antigravity_offline_switch_mode() {
             schedule = Schedule::default();
             continue;
         }
