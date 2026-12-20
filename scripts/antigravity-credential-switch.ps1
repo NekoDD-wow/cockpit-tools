@@ -92,6 +92,7 @@ public static class DshAntigravitySwitch {
 $target = 'gemini:antigravity-unified'
 $scopeFile = Join-Path $env:APPDATA 'Antigravity\credential-user-scope'
 $storageFile = Join-Path $env:APPDATA 'Antigravity\app_storage.json'
+$unifiedSessionFile = Join-Path $env:USERPROFILE '.gemini\antigravity-unified-session'
 
 function Get-MaskedEmail([string]$Email) {
     if ($Email.Length -lt 4 -or -not $Email.Contains('@')) { return '<none>' }
@@ -123,7 +124,11 @@ if ($Mode -eq 'Snapshot') {
     if (Test-Path -LiteralPath $storageFile) {
         Copy-Item -LiteralPath $storageFile -Destination (Join-Path $Path 'app_storage.json') -Force
     }
-    Write-Output "snapshot=$Path account=$($record.account) bytes=$($blob.Length) sha256=$($record.sha256)"
+    $sessionMarkerPresent = Test-Path -LiteralPath $unifiedSessionFile
+    if ($sessionMarkerPresent) {
+        Copy-Item -LiteralPath $unifiedSessionFile -Destination (Join-Path $Path 'antigravity-unified-session') -Force
+    }
+    Write-Output "snapshot=$Path account=$($record.account) bytes=$($blob.Length) sha256=$($record.sha256) unified_session_marker=$sessionMarkerPresent"
     return
 }
 
@@ -145,4 +150,17 @@ $scopeSnapshot = Join-Path $Path 'credential-user-scope.txt'
 if (Test-Path -LiteralPath $scopeSnapshot) {
     Copy-Item -LiteralPath $scopeSnapshot -Destination $scopeFile -Force
 }
-Write-Output "applied=$Path account=$(Get-MaskedEmail ([string]$json.id_token_email)) sha256=$hash"
+$sessionSnapshot = Join-Path $Path 'antigravity-unified-session'
+$sessionMarkerSource = 'present'
+if (Test-Path -LiteralPath $sessionSnapshot) {
+    Copy-Item -LiteralPath $sessionSnapshot -Destination $unifiedSessionFile -Force
+    $sessionMarkerSource = 'snapshot'
+} elseif (-not (Test-Path -LiteralPath $unifiedSessionFile)) {
+    New-Item -ItemType Directory -Path (Split-Path $unifiedSessionFile) -Force | Out-Null
+    New-Item -ItemType File -Path $unifiedSessionFile -Force | Out-Null
+    $sessionMarkerSource = 'created'
+}
+if (-not (Test-Path -LiteralPath $unifiedSessionFile)) {
+    throw "Unified session marker missing after apply: $unifiedSessionFile"
+}
+Write-Output "applied=$Path account=$(Get-MaskedEmail ([string]$json.id_token_email)) sha256=$hash unified_session_marker=$sessionMarkerSource"
