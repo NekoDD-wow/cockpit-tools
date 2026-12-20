@@ -1,4 +1,10 @@
 import { refreshAccountBatch, refreshCodexCardAccounts } from '../utils/accountRefreshBatch';
+import {
+  formatAntigravityOfflineErrorMessage,
+  isAntigravityOfflineFrozenError,
+  refreshAntigravityAccountBatch,
+  type AntigravityOfflineAwareBatchResult,
+} from '../utils/account';
 import { AntigravityLaunchDialog } from '../components/AntigravityLaunchDialog';
 import { AntigravityQuotaForecast } from '../components/antigravity/AntigravityQuotaForecast';
 import * as antigravityLaunchService from '../services/accountService';
@@ -698,7 +704,7 @@ export function DashboardPage({
   const [switching, setSwitching] = React.useState<Set<string>>(new Set());
   const [dashboardActionMessage, setDashboardActionMessage] = React.useState<{
     text: string;
-    tone: 'error';
+    tone?: 'error';
   } | null>(null);
   const [codexApiUsageMap, setCodexApiUsageMap] =
     React.useState<Record<string, CodexApiKeyUsageState>>(() => readCodexApiKeyUsageCache());
@@ -745,10 +751,17 @@ export function DashboardPage({
   // Refresh Handlers
   const handleRefreshAg = async (accountId: string) => {
     if (refreshing.has(accountId)) return;
+    setDashboardActionMessage(null);
     setRefreshing(prev => new Set(prev).add(accountId));
     try {
       await useAccountStore.getState().refreshQuota(accountId, antigravityRuntimeTarget);
     } catch (error) {
+      if (isAntigravityOfflineFrozenError(error, { includeNoActiveAccount: true })) {
+        setDashboardActionMessage({
+          text: formatAntigravityOfflineErrorMessage(error),
+        });
+        return;
+      }
       console.error('Refresh failed:', error);
     } finally {
       setRefreshing(prev => {
@@ -963,7 +976,12 @@ export function DashboardPage({
   const refreshCardTargets = async <T,>(
     key: keyof typeof cardRefreshing,
     targets: readonly T[],
-    refresh: (items: T[]) => ReturnType<typeof refreshAccountBatch>,
+    refresh: (
+      items: T[],
+    ) => Promise<
+      Awaited<ReturnType<typeof refreshAccountBatch>> &
+        Partial<Pick<AntigravityOfflineAwareBatchResult, 'frozen' | 'firstFrozenMessage'>>
+    >,
   ) => {
     if (cardRefreshing[key] || !targets.length) return;
     setDashboardActionMessage(null);
@@ -977,6 +995,10 @@ export function DashboardPage({
             : t('common.shared.refreshFailed', { error: result.firstError }),
           tone: 'error',
         });
+      } else if (!result.succeeded && (result.frozen ?? 0) > 0 && result.firstFrozenMessage) {
+        setDashboardActionMessage({
+          text: result.firstFrozenMessage,
+        });
       }
     } finally {
       setCardRefreshing((prev) => ({ ...prev, [key]: false }));
@@ -986,7 +1008,11 @@ export function DashboardPage({
   const handleRefreshAgCard = () => {
     const idsToRefresh = Array.from(new Set([agCurrentAccount?.id, agRecommended?.id].filter(Boolean))) as string[];
     return refreshCardTargets('ag', idsToRefresh, (ids) =>
-      refreshAccountBatch(ids, (id) => useAccountStore.getState().refreshQuota(id, antigravityRuntimeTarget)));
+      refreshAntigravityAccountBatch(
+        ids,
+        (id) => useAccountStore.getState().refreshQuota(id, antigravityRuntimeTarget),
+        { includeNoActiveAccount: true },
+      ));
   };
 
   const handleRefreshZedCard = () => {
@@ -3567,7 +3593,10 @@ export function DashboardPage({
       </div>
 
       {dashboardActionMessage && (
-        <div className={`action-message ${dashboardActionMessage.tone}`} role="alert">
+        <div
+          className={`action-message${dashboardActionMessage.tone ? ` ${dashboardActionMessage.tone}` : ''}`}
+          role={dashboardActionMessage.tone === 'error' ? 'alert' : 'status'}
+        >
           <span className="action-message-text">{dashboardActionMessage.text}</span>
           <button
             type="button"

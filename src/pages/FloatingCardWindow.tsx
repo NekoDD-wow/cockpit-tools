@@ -148,6 +148,11 @@ import {
   type ActivePlatformFocusPayload,
 } from '../utils/accountSyncEvents';
 import { reconcileAntigravityActiveAccount } from '../services/accountService';
+import {
+  formatAntigravityOfflineErrorMessage,
+  isAntigravityOfflineFrozenError,
+  shouldSkipAntigravitySilentBackgroundRefresh,
+} from '../utils/account';
 import './FloatingCardWindow.css';
 
 const windowInstance = getCurrentWindow();
@@ -164,6 +169,7 @@ type FloatingCardGeneralConfig = {
   ui_scale?: number;
   floating_card_always_on_top?: boolean;
   floating_card_confirm_on_close?: boolean;
+  antigravity_offline_switch_mode?: boolean;
 };
 
 type FloatingCardAccount =
@@ -380,6 +386,7 @@ export function FloatingCardWindow() {
   );
   const [alwaysOnTop, setAlwaysOnTop] = useState(false);
   const [confirmOnClose, setConfirmOnClose] = useState(true);
+  const [antigravityOfflineSwitchMode, setAntigravityOfflineSwitchMode] = useState(true);
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
   const [closeConfirmSkipPrompt, setCloseConfirmSkipPrompt] = useState(false);
   const [switchingAccountId, setSwitchingAccountId] = useState<string | null>(null);
@@ -809,6 +816,7 @@ export function FloatingCardWindow() {
         );
         setAlwaysOnTop(Boolean(config.floating_card_always_on_top));
         setConfirmOnClose(config.floating_card_confirm_on_close !== false);
+        setAntigravityOfflineSwitchMode(config.antigravity_offline_switch_mode !== false);
       } catch (error) {
         console.error('Failed to apply floating card config:', error);
       }
@@ -1365,6 +1373,9 @@ export function FloatingCardWindow() {
       if (!viewedAccount || refreshingAccountId || switchingAccountId || hideRelayBalance) return;
 
       const silent = options?.silent === true;
+      if (silent && shouldSkipAntigravitySilentBackgroundRefresh(selectedPlatform, antigravityOfflineSwitchMode)) {
+        return;
+      }
       if (!silent) {
         setRefreshingAccountId(viewedAccount.id);
         setErrorText(null);
@@ -1443,12 +1454,16 @@ export function FloatingCardWindow() {
         }
       } catch (error) {
         if (!silent) {
-          setErrorText(
-            t('floatingCard.errors.refreshFailed', {
-              error: String(error),
-              defaultValue: '刷新失败：{{error}}',
-            }),
-          );
+          if (isAntigravityOfflineFrozenError(error, { includeNoActiveAccount: true })) {
+            setErrorText(formatAntigravityOfflineErrorMessage(error));
+          } else {
+            setErrorText(
+              t('floatingCard.errors.refreshFailed', {
+                error: String(error),
+                defaultValue: '刷新失败：{{error}}',
+              }),
+            );
+          }
         }
       } finally {
         if (!silent) {
@@ -1456,7 +1471,7 @@ export function FloatingCardWindow() {
         }
       }
     },
-    [hideRelayBalance, refreshingAccountId, selectedPlatform, switchingAccountId, t, viewedAccount],
+    [antigravityOfflineSwitchMode, hideRelayBalance, refreshingAccountId, selectedPlatform, switchingAccountId, t, viewedAccount],
   );
 
   const handleRefresh = useCallback(async () => {
@@ -1467,6 +1482,9 @@ export function FloatingCardWindow() {
     if (!viewedAccount) {
       return;
     }
+    if (shouldSkipAntigravitySilentBackgroundRefresh(selectedPlatform, antigravityOfflineSwitchMode)) {
+      return;
+    }
 
     const timerId = window.setInterval(() => {
       void refreshDisplayedAccount({ silent: true });
@@ -1475,7 +1493,7 @@ export function FloatingCardWindow() {
     return () => {
       window.clearInterval(timerId);
     };
-  }, [refreshDisplayedAccount, viewedAccount]);
+  }, [antigravityOfflineSwitchMode, refreshDisplayedAccount, selectedPlatform, viewedAccount]);
 
   const handleSwitch = useCallback(async () => {
     if (!viewedAccount || switchingAccountId || isCurrentViewed) return;

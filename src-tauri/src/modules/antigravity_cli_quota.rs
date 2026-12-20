@@ -522,6 +522,29 @@ pub(super) async fn fetch(
     account: &Account,
     launch_proxy: &LaunchProxy,
 ) -> Result<QuotaSnapshot, AgyQuotaError> {
+    fetch_with_offline_flag(
+        account,
+        launch_proxy,
+        crate::modules::config::antigravity_offline_switch_mode(),
+    )
+    .await
+}
+
+async fn fetch_with_offline_flag(
+    account: &Account,
+    launch_proxy: &LaunchProxy,
+    offline_switch_mode: bool,
+) -> Result<QuotaSnapshot, AgyQuotaError> {
+    if offline_switch_mode {
+        return Err(AgyQuotaError {
+            reason: "ANTIGRAVITY_OFFLINE_SWITCH_MODE".to_owned(),
+            detail: Some(
+                "纯切号（离线）模式已开启：禁止通过 agy CLI 发起外部配额查询".to_owned(),
+            ),
+            exit_code: None,
+            cli: None,
+        });
+    }
     let _permit = CLI_SLOTS.acquire().await.map_err(|_| QuotaError::Io)?;
     let binary = tokio::task::spawn_blocking(find_cli)
         .await
@@ -1017,5 +1040,27 @@ echo 1.5.29
             0
         );
         assert!(command_data::<CreditsData>(reply, b"", true, "usage").is_err());
+    }
+
+    #[tokio::test]
+    async fn offline_switch_mode_blocks_agy_cli_quota_fetch_before_spawning() {
+        let account = Account::new(
+            "offline-cli-guard".into(),
+            "offline@example.invalid".into(),
+            TokenData::new(
+                "access".into(),
+                "refresh".into(),
+                3600,
+                None,
+                None,
+                None,
+            ),
+        );
+        let err = fetch_with_offline_flag(&account, &LaunchProxy::Direct, true)
+            .await
+            .err()
+            .expect("offline mode must block agy CLI quota fetch");
+        assert_eq!(err.reason, "ANTIGRAVITY_OFFLINE_SWITCH_MODE");
+        assert!(err.cli.is_none());
     }
 }

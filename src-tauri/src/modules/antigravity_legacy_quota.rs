@@ -88,6 +88,40 @@ pub(in crate::modules) async fn fetch_quota_for_token(
     ProjectMetadataResult,
     crate::error::AppResult<QuotaFetchResult>,
 ) {
+    fetch_quota_for_token_with_offline_flag(
+        client,
+        token,
+        email,
+        cached_quota,
+        crate::modules::config::antigravity_offline_switch_mode(),
+    )
+    .await
+}
+
+async fn fetch_quota_for_token_with_offline_flag(
+    client: &reqwest::Client,
+    token: &TokenData,
+    email: &str,
+    cached_quota: Option<QuotaData>,
+    offline_switch_mode: bool,
+) -> (
+    ProjectMetadataResult,
+    crate::error::AppResult<QuotaFetchResult>,
+) {
+    if offline_switch_mode {
+        return (
+            ProjectMetadataResult {
+                project_id: None,
+                subscription_tier: None,
+                credits: Vec::new(),
+                is_gcp_tos: None,
+            },
+            Err(crate::error::AppError::Account(
+                "纯切号（离线）模式已开启：禁止通过旧版 Cloud Code API 发起外部配额查询"
+                    .to_owned(),
+            )),
+        );
+    }
     let ctx = QuotaCloudCodeContext::from_token(token);
     let meta =
         fetch_project_metadata_with_context_and_client(client, &token.access_token, email, &ctx)
@@ -407,6 +441,32 @@ mod antigravity_quota_query_tests {
             .validation_url
             .unwrap()
             .starts_with("https://accounts.google.com/verify"));
+    }
+
+    #[tokio::test]
+    async fn offline_switch_mode_blocks_legacy_cloud_code_quota_fetch() {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let token = TokenData::new(
+            "access".into(),
+            "refresh".into(),
+            3600,
+            None,
+            None,
+            None,
+        );
+        let (meta, result) = fetch_quota_for_token_with_offline_flag(
+            &client,
+            &token,
+            "offline@example.invalid",
+            None,
+            true,
+        )
+        .await;
+        assert!(meta.project_id.is_none());
+        let err = result
+            .err()
+            .expect("offline mode must block legacy Cloud Code quota fetch");
+        assert!(err.to_string().contains("纯切号（离线）模式已开启"));
     }
 }
 

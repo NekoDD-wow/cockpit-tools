@@ -12,6 +12,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rand::Rng;
@@ -36,6 +37,51 @@ const MAX_HUB_CANDIDATES: usize = 3;
 const MAX_TRACKED_HUB_BINDINGS: usize = 32;
 
 static STARTED: AtomicBool = AtomicBool::new(false);
+
+pub const OFFLINE_FROZEN_ACCOUNT_ERROR_PREFIX: &str = "ANTIGRAVITY_OFFLINE_FROZEN_ACCOUNT";
+pub const OFFLINE_NO_ACTIVE_ACCOUNT_ERROR_PREFIX: &str = "ANTIGRAVITY_OFFLINE_NO_ACTIVE_ACCOUNT";
+
+#[derive(Debug, Clone)]
+pub enum ManualRefreshOutcome {
+    Refreshed(crate::models::Account),
+    FrozenNonActiveAccount {
+        requested_id: String,
+        active_account_id: Option<String>,
+    },
+    NoMatchingActiveAccount,
+}
+
+#[derive(Debug, Default)]
+struct OfficialQuotaSharedState {
+    cooldown: RefreshCooldownTracker,
+    hub_guard: HubFreshnessGuard,
+    rejected_hub_by_account: HashMap<String, Option<HubInstanceKey>>,
+}
+
+fn shared_state() -> &'static Mutex<OfficialQuotaSharedState> {
+    static STATE: OnceLock<Mutex<OfficialQuotaSharedState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(OfficialQuotaSharedState::default()))
+}
+
+fn shared_log_state() -> &'static Mutex<LogTailState> {
+    static LOG_STATE: OnceLock<Mutex<LogTailState>> = OnceLock::new();
+    LOG_STATE.get_or_init(|| Mutex::new(LogTailState::default()))
+}
+
+fn local_rpc_client() -> Result<&'static reqwest::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    match CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(3))
+            .no_proxy()
+            .build()
+            .map_err(|error| format!("初始化本地 RPC 客户端失败: {error}"))
+    }) {
+        Ok(client) => Ok(client),
+        Err(error) => Err(error.clone()),
+    }
+}
 
 #[derive(Deserialize)]
 struct HubDiscovery {
@@ -304,8 +350,13 @@ struct RuntimeObservation {
     hubs: Vec<HubCandidate>,
 }
 
+struct ManualRefreshRuntime {
+    credential_updated_at: Option<SystemTime>,
+    unified_scope_pending_restart: bool,
+    hubs: Vec<HubCandidate>,
+}
+
 struct PollStepResult {
-    log_state: LogTailState,
     user_view_detected: bool,
     watch_stamp: String,
 }
@@ -656,10 +707,55 @@ fn observe_runtime_state() -> Result<RuntimeObservation, String> {
     })
 }
 
+fn observe_manual_runtime() -> ManualRefreshRuntime {
+    let credential_updated_at =
+        crate::modules::antigravity_credential::current_antigravity_credential_updated_at();
+    let scope_pending = unified_scope_pending_restart();
+    let hubs = load_hub_candidates();
+    ManualRefreshRuntime {
+        credential_updated_at,
+        unified_scope_pending_restart: scope_pending,
+        hubs,
+    }
+}
+
+fn build_updated_quota_from_groups(
+    existing_quota: Option<&QuotaData>,
+    groups: Vec<QuotaSummaryGroup>,
+    now: i64,
+) -> QuotaData {
+    let mut quota = existing_quota.cloned().unwrap_or_else(QuotaData::new);
+    // The UI checks window-level `models` entries before falling back to the
+    // summary groups. Refresh any existing summary-window rows in place so
+    // previous values cannot mask the freshly fetched official summary.
+    for group in &groups {
+        for window in &group.windows {
+            let canonical = window.canonical_id();
+            for model in &mut quota.models {
+                if model.name == window.id || model.name == canonical {
+                    model.percentage = window.percentage;
+                    model.reset_time = window.reset_time.clone();
+                    model.summary_exhausted = window.summary_exhausted;
+                }
+            }
+        }
+    }
+    let has_valid_groups = !groups.is_empty();
+    quota.quota_summary_groups = Some(groups);
+    quota.quota_summary_stale = false;
+    quota.quota_summary_updated_at = Some(now);
+    if has_valid_groups {
+        quota.is_forbidden = false;
+        quota.quota_data_stale = false;
+    }
+    quota.last_updated = now;
+    quota
+}
+
 fn apply_groups_to_account(
     expected_account: &OfficialAccountRef,
     groups: Vec<QuotaSummaryGroup>,
-) -> Result<String, String> {
+) -> Result<crate::models::Account, String> {
     let Some(current_account) = current_official_account()? else {
         return Err("未找到与当前官方账号匹配的 Cockpit 账号".to_string());
     };
@@ -676,28 +772,8 @@ fn apply_groups_to_account(
     }
     let account = crate::modules::load_account(&current_account.account_id)?;
     let now = chrono::Utc::now().timestamp();
-    let mut quota = account.quota.clone().unwrap_or_else(QuotaData::new);
-    // The UI checks window-level `models` entries before falling back to the
-    // summary groups. Refresh any existing summary-window rows in place so
-    // previous values cannot mask the freshly fetched official summary.
-    for group in &groups {
-        for window in &group.windows {
-            let canonical = window.canonical_id();
-            for model in &mut quota.models {
-                if model.name == window.id || model.name == canonical {
-                    model.percentage = window.percentage;
-                    model.reset_time = window.reset_time.clone();
-                    model.summary_exhausted = window.summary_exhausted;
-                }
-            }
-        }
-    }
-    quota.quota_summary_groups = Some(groups);
-    quota.quota_summary_stale = false;
-    quota.quota_summary_updated_at = Some(now);
-    quota.last_updated = now;
-    crate::modules::update_account_quota(&account, quota)?;
-    Ok(current_account.account_id)
+    let quota = build_updated_quota_from_groups(account.quota.as_ref(), groups, now);
+    crate::modules::account::update_account_official_quota(&account, quota)
 }
 
 fn cached_summary_is_fresh_for(account_id: &str) -> bool {
@@ -825,6 +901,236 @@ fn advance_log_offset_to_eof(path: &Path, state: &mut LogTailState) {
     state.tail_overlap.clear();
 }
 
+fn advance_shared_log_offset_to_eof(path: &Path) {
+    let mut state = shared_log_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    advance_log_offset_to_eof(path, &mut state);
+}
+
+async fn refresh_manual_with_deps<
+    ObserveAccount,
+    ObserveAccountFut,
+    ObserveRuntime,
+    ObserveRuntimeFut,
+    ApplyGroups,
+    ApplyGroupsFut,
+>(
+    app: Option<&AppHandle>,
+    target_account_id: Option<&str>,
+    client: &reqwest::Client,
+    state_lock: &Mutex<OfficialQuotaSharedState>,
+    log_state_lock: &Mutex<LogTailState>,
+    log_path: Option<&Path>,
+    schedule_delayed_log_advance: bool,
+    observe_account: ObserveAccount,
+    observe_runtime: ObserveRuntime,
+    apply_groups: ApplyGroups,
+) -> Result<ManualRefreshOutcome, String>
+where
+    ObserveAccount: FnOnce() -> ObserveAccountFut,
+    ObserveAccountFut: std::future::Future<Output = Result<Option<OfficialAccountRef>, String>>,
+    ObserveRuntime: FnOnce() -> ObserveRuntimeFut,
+    ObserveRuntimeFut: std::future::Future<Output = Result<ManualRefreshRuntime, String>>,
+    ApplyGroups: FnOnce(OfficialAccountRef, Vec<QuotaSummaryGroup>) -> ApplyGroupsFut,
+    ApplyGroupsFut: std::future::Future<Output = Result<crate::models::Account, String>>,
+{
+    let Some(active_account) = observe_account().await? else {
+        return Ok(ManualRefreshOutcome::NoMatchingActiveAccount);
+    };
+    if let Some(requested_id) = target_account_id {
+        if requested_id != active_account.account_id {
+            return Ok(ManualRefreshOutcome::FrozenNonActiveAccount {
+                requested_id: requested_id.to_owned(),
+                active_account_id: Some(active_account.account_id),
+            });
+        }
+    }
+
+    let runtime = observe_runtime().await?;
+    let primary_hub_key = runtime.hubs.first().map(HubCandidate::instance_key);
+    let valid_hubs_result: Result<Vec<HubCandidate>, String> = {
+        let mut state = state_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.hub_guard.observe_state(
+            Some(&active_account.account_id),
+            runtime.hubs.first(),
+            runtime.credential_updated_at,
+            runtime.unified_scope_pending_restart,
+            SystemTime::now(),
+        );
+        if let Some(previous_rejected) = state
+            .rejected_hub_by_account
+            .get(&active_account.account_id)
+        {
+            if primary_hub_key.is_some() && primary_hub_key != *previous_rejected {
+                state.cooldown.clear_failure_for(&active_account.account_id);
+                state
+                    .rejected_hub_by_account
+                    .remove(&active_account.account_id);
+            }
+        }
+
+        let mut valid_hubs = Vec::new();
+        let mut last_guard_rejection: Option<String> = None;
+        for hub in runtime.hubs {
+            match state.hub_guard.verify_hub_for_account(
+                &hub,
+                &active_account.account_id,
+                runtime.credential_updated_at,
+                runtime.unified_scope_pending_restart,
+            ) {
+                Ok(()) => valid_hubs.push(hub),
+                Err(reason) => last_guard_rejection = Some(reason),
+            }
+        }
+
+        if valid_hubs.is_empty() {
+            let err_msg = if let Some(reason) = last_guard_rejection {
+                crate::modules::logger::log_warn(&format!(
+                    "[AG Official Quota] 手动刷新跳过过期的本地 hub，避免跨账号污染 (account_id={}): {reason}",
+                    active_account.account_id
+                ));
+                state
+                    .rejected_hub_by_account
+                    .insert(active_account.account_id.clone(), primary_hub_key);
+                reason
+            } else {
+                "未找到运行中的 Antigravity language server hub，请先启动官方客户端".to_string()
+            };
+            state
+                .cooldown
+                .record_failure(Some(&active_account.account_id), Instant::now());
+            Err(err_msg)
+        } else {
+            Ok(valid_hubs)
+        }
+    };
+    let valid_hubs = valid_hubs_result?;
+
+    let (groups, matched_hub) = match fetch_quota_groups_from_hubs(
+        client,
+        &valid_hubs,
+        &active_account.email,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            let mut state = state_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state
+                .cooldown
+                .record_failure(Some(&active_account.account_id), Instant::now());
+            return Err(error);
+        }
+    };
+
+    let expected_id = active_account.account_id.clone();
+    let updated_account = match apply_groups(active_account, groups).await {
+        Ok(account) => account,
+        Err(error) => {
+            let mut state = state_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state
+                .cooldown
+                .record_failure(Some(&expected_id), Instant::now());
+            return Err(error);
+        }
+    };
+
+    {
+        let mut state = state_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .cooldown
+            .record_success(&updated_account.id, Instant::now());
+        state
+            .hub_guard
+            .record_hub_verified_for_account(&matched_hub, &updated_account.id);
+        state.rejected_hub_by_account.remove(&updated_account.id);
+    }
+
+    if let Some(path) = log_path {
+        let path_buf = path.to_path_buf();
+        if schedule_delayed_log_advance {
+            let immediate_path = path_buf.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                advance_shared_log_offset_to_eof(&immediate_path);
+            })
+            .await;
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    advance_shared_log_offset_to_eof(&path_buf);
+                })
+                .await;
+            });
+        } else {
+            let mut log_state = log_state_lock
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            advance_log_offset_to_eof(&path_buf, &mut log_state);
+        }
+    }
+
+    if let Some(app_handle) = app {
+        let _ = app_handle.emit(
+            "accounts:changed",
+            serde_json::json!({
+                "platformId": "antigravity",
+                "accountId": updated_account.id,
+                "reason": "automatic-quota-refresh",
+            }),
+        );
+    }
+    crate::modules::logger::log_info(&format!(
+        "[AG Official Quota] 手动刷新已更新官方额度摘要: account_id={}",
+        updated_account.id
+    ));
+    Ok(ManualRefreshOutcome::Refreshed(updated_account))
+}
+
+/// Manually refresh the currently active official Antigravity account through
+/// the local language server RPC (`127.0.0.1`), bypassing the 10-minute
+/// background cooldown while keeping all non-active accounts 100% frozen.
+pub async fn refresh_manual(
+    app: Option<&AppHandle>,
+    target_account_id: Option<&str>,
+) -> Result<ManualRefreshOutcome, String> {
+    let client = local_rpc_client()?;
+    let log_path = language_server_log_path();
+    refresh_manual_with_deps(
+        app,
+        target_account_id,
+        client,
+        shared_state(),
+        shared_log_state(),
+        log_path.as_deref(),
+        true,
+        || async {
+            tokio::task::spawn_blocking(current_official_account)
+                .await
+                .map_err(|error| error.to_string())?
+        },
+        || async {
+            tokio::task::spawn_blocking(observe_manual_runtime)
+                .await
+                .map_err(|error| error.to_string())
+        },
+        |target_account, groups| async move {
+            tokio::task::spawn_blocking(move || apply_groups_to_account(&target_account, groups))
+                .await
+                .map_err(|error| error.to_string())?
+        },
+    )
+    .await
+}
+
 async fn fetch_and_store(
     app: &AppHandle,
     client: &reqwest::Client,
@@ -834,10 +1140,11 @@ async fn fetch_and_store(
 ) -> Result<(String, HubCandidate), String> {
     let (groups, matched_hub) =
         fetch_quota_groups_from_hubs(client, &valid_hubs, &target_account.email).await?;
-    let account_id =
+    let updated_account =
         tokio::task::spawn_blocking(move || apply_groups_to_account(&target_account, groups))
             .await
             .map_err(|error| error.to_string())??;
+    let account_id = updated_account.id;
     let _ = app.emit(
         "accounts:changed",
         serde_json::json!({
@@ -860,25 +1167,14 @@ pub fn ensure_started(app: AppHandle) {
         return;
     }
     tauri::async_runtime::spawn(async move {
-        let client = match reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .connect_timeout(Duration::from_secs(3))
-            .no_proxy()
-            .build()
-        {
+        let client = match local_rpc_client() {
             Ok(client) => client,
             Err(error) => {
-                crate::modules::logger::log_warn(&format!(
-                    "[AG Official Quota] 初始化本地 RPC 客户端失败: {error}"
-                ));
+                crate::modules::logger::log_warn(&format!("[AG Official Quota] {error}"));
                 return;
             }
         };
         let log_path = language_server_log_path();
-        let mut log_state = LogTailState::default();
-        let mut cooldown = RefreshCooldownTracker::default();
-        let mut hub_guard = HubFreshnessGuard::default();
-        let mut rejected_hub_by_account: HashMap<String, Option<HubInstanceKey>> = HashMap::new();
         let mut last_watch_stamp: Option<String> = None;
         let mut next_fallback = Instant::now() + random_fallback_interval();
 
@@ -887,16 +1183,19 @@ pub fn ensure_started(app: AppHandle) {
             let enabled = crate::modules::config::antigravity_offline_switch_mode();
 
             let poll_path = log_path.clone();
-            let prev_log_state = log_state.clone();
             let poll_step = tokio::task::spawn_blocking(move || {
-                let mut state = prev_log_state;
-                let user_view_detected = match poll_path.as_deref() {
-                    Some(path) if enabled => poll_log_for_quota_event(path, &mut state),
-                    Some(path) => {
-                        advance_log_offset_to_eof(path, &mut state);
-                        false
+                let user_view_detected = {
+                    let mut state = shared_log_state()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    match poll_path.as_deref() {
+                        Some(path) if enabled => poll_log_for_quota_event(path, &mut state),
+                        Some(path) => {
+                            advance_log_offset_to_eof(path, &mut state);
+                            false
+                        }
+                        None => false,
                     }
-                    None => false,
                 };
                 let watch_stamp = if enabled {
                     crate::modules::antigravity_credential::read_antigravity_watch_stamp()
@@ -904,7 +1203,6 @@ pub fn ensure_started(app: AppHandle) {
                     String::new()
                 };
                 PollStepResult {
-                    log_state: state,
                     user_view_detected,
                     watch_stamp,
                 }
@@ -912,10 +1210,8 @@ pub fn ensure_started(app: AppHandle) {
             .await;
 
             let Ok(poll_step) = poll_step else {
-                log_state = LogTailState::default();
                 continue;
             };
-            log_state = poll_step.log_state;
 
             if !enabled {
                 continue;
@@ -946,7 +1242,11 @@ pub fn ensure_started(app: AppHandle) {
                         crate::modules::logger::log_warn(&format!(
                             "[AG Official Quota] 读取当前官方账号失败 (trigger={current_trigger}): {error}"
                         ));
-                        cooldown.record_failure(None, Instant::now());
+                        shared_state()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .cooldown
+                            .record_failure(None, Instant::now());
                         if current_trigger == "fallback" {
                             next_fallback = Instant::now() + random_fallback_interval();
                         }
@@ -958,7 +1258,11 @@ pub fn ensure_started(app: AppHandle) {
                         crate::modules::logger::log_warn(&format!(
                             "[AG Official Quota] 观察官方账号状态任务失败 (trigger={current_trigger}): {error}"
                         ));
-                        cooldown.record_failure(None, Instant::now());
+                        shared_state()
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .cooldown
+                            .record_failure(None, Instant::now());
                         if current_trigger == "fallback" {
                             next_fallback = Instant::now() + random_fallback_interval();
                         }
@@ -967,13 +1271,18 @@ pub fn ensure_started(app: AppHandle) {
                 }
             };
 
-            hub_guard.observe_state(
-                observation.account.as_ref().map(|acc| acc.account_id.as_str()),
-                observation.hubs.first(),
-                observation.credential_updated_at,
-                observation.unified_scope_pending_restart,
-                SystemTime::now(),
-            );
+            {
+                let mut state = shared_state()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                state.hub_guard.observe_state(
+                    observation.account.as_ref().map(|acc| acc.account_id.as_str()),
+                    observation.hubs.first(),
+                    observation.credential_updated_at,
+                    observation.unified_scope_pending_restart,
+                    SystemTime::now(),
+                );
+            }
 
             let Some(current_trigger) = trigger else {
                 continue;
@@ -981,11 +1290,21 @@ pub fn ensure_started(app: AppHandle) {
 
             let Some(target_account) = observation.account else {
                 let now = Instant::now();
-                if cooldown.decision_for(None, now) == CooldownDecision::Allow {
+                let should_log = {
+                    let mut state = shared_state()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if state.cooldown.decision_for(None, now) == CooldownDecision::Allow {
+                        state.cooldown.record_failure(None, now);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_log {
                     crate::modules::logger::log_warn(&format!(
                         "[AG Official Quota] 未找到与当前官方账号匹配的 Cockpit 账号，跳过本次刷新 (trigger={current_trigger})"
                     ));
-                    cooldown.record_failure(None, now);
                 }
                 if current_trigger == "fallback" {
                     next_fallback = Instant::now() + random_fallback_interval();
@@ -994,16 +1313,26 @@ pub fn ensure_started(app: AppHandle) {
             };
 
             let primary_hub_key = observation.hubs.first().map(HubCandidate::instance_key);
-            if let Some(previous_rejected) = rejected_hub_by_account.get(&target_account.account_id)
-            {
-                if primary_hub_key.is_some() && primary_hub_key != *previous_rejected {
-                    cooldown.clear_failure_for(&target_account.account_id);
-                    rejected_hub_by_account.remove(&target_account.account_id);
+            let cooldown_decision = {
+                let mut state = shared_state()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(previous_rejected) =
+                    state.rejected_hub_by_account.get(&target_account.account_id)
+                {
+                    if primary_hub_key.is_some() && primary_hub_key != *previous_rejected {
+                        state.cooldown.clear_failure_for(&target_account.account_id);
+                        state
+                            .rejected_hub_by_account
+                            .remove(&target_account.account_id);
+                    }
                 }
-            }
+                state
+                    .cooldown
+                    .decision_for(Some(&target_account.account_id), Instant::now())
+            };
 
-            let now = Instant::now();
-            match cooldown.decision_for(Some(&target_account.account_id), now) {
+            match cooldown_decision {
                 CooldownDecision::SkipSuccessCooldown => {
                     crate::modules::logger::log_info(&format!(
                         "[AG Official Quota] 命中缓存，跳过本次刷新 (account_id={}, trigger={current_trigger}, cooldown=10min)",
@@ -1044,19 +1373,35 @@ pub fn ensure_started(app: AppHandle) {
                 continue;
             }
 
-            let mut valid_hubs = Vec::new();
-            let mut last_guard_rejection: Option<String> = None;
-            for hub in observation.hubs {
-                match hub_guard.verify_hub_for_account(
-                    &hub,
-                    &target_account.account_id,
-                    observation.credential_updated_at,
-                    observation.unified_scope_pending_restart,
-                ) {
-                    Ok(()) => valid_hubs.push(hub),
-                    Err(reason) => last_guard_rejection = Some(reason),
+            let (valid_hubs, last_guard_rejection) = {
+                let mut state = shared_state()
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut valid_hubs = Vec::new();
+                let mut last_guard_rejection: Option<String> = None;
+                for hub in observation.hubs {
+                    match state.hub_guard.verify_hub_for_account(
+                        &hub,
+                        &target_account.account_id,
+                        observation.credential_updated_at,
+                        observation.unified_scope_pending_restart,
+                    ) {
+                        Ok(()) => valid_hubs.push(hub),
+                        Err(reason) => last_guard_rejection = Some(reason),
+                    }
                 }
-            }
+                if valid_hubs.is_empty() {
+                    if last_guard_rejection.is_some() {
+                        state
+                            .rejected_hub_by_account
+                            .insert(target_account.account_id.clone(), primary_hub_key);
+                    }
+                    state
+                        .cooldown
+                        .record_failure(Some(&target_account.account_id), Instant::now());
+                }
+                (valid_hubs, last_guard_rejection)
+            };
 
             if valid_hubs.is_empty() {
                 if let Some(reason) = last_guard_rejection {
@@ -1064,15 +1409,12 @@ pub fn ensure_started(app: AppHandle) {
                         "[AG Official Quota] 跳过过期的本地 hub 额度同步，避免跨账号污染 (account_id={}, trigger={current_trigger}): {reason}",
                         target_account.account_id
                     ));
-                    rejected_hub_by_account
-                        .insert(target_account.account_id.clone(), primary_hub_key);
                 } else {
                     crate::modules::logger::log_warn(&format!(
                         "[AG Official Quota] 获取官方额度摘要失败 (account_id={}, trigger={current_trigger}): 未找到 Antigravity language server hub 文件",
                         target_account.account_id
                     ));
                 }
-                cooldown.record_failure(Some(&target_account.account_id), Instant::now());
                 if current_trigger == "fallback" {
                     next_fallback = Instant::now() + random_fallback_interval();
                 }
@@ -1080,19 +1422,28 @@ pub fn ensure_started(app: AppHandle) {
             }
 
             let target_account_id = target_account.account_id.clone();
-            match fetch_and_store(&app, &client, target_account, valid_hubs, current_trigger).await
+            match fetch_and_store(&app, client, target_account, valid_hubs, current_trigger).await
             {
                 Ok((account_id, matched_hub)) => {
-                    cooldown.record_success(&account_id, Instant::now());
-                    hub_guard.record_hub_verified_for_account(&matched_hub, &account_id);
-                    rejected_hub_by_account.remove(&account_id);
+                    let mut state = shared_state()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    state.cooldown.record_success(&account_id, Instant::now());
+                    state
+                        .hub_guard
+                        .record_hub_verified_for_account(&matched_hub, &account_id);
+                    state.rejected_hub_by_account.remove(&account_id);
                     next_fallback = Instant::now() + random_fallback_interval();
                 }
                 Err(error) => {
                     crate::modules::logger::log_warn(&format!(
                         "[AG Official Quota] 获取官方额度摘要失败 (account_id={target_account_id}, trigger={current_trigger}): {error}"
                     ));
-                    cooldown.record_failure(Some(&target_account_id), Instant::now());
+                    shared_state()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .cooldown
+                        .record_failure(Some(&target_account_id), Instant::now());
                     if current_trigger == "fallback" {
                         next_fallback = Instant::now() + random_fallback_interval();
                     }
@@ -1104,16 +1455,10 @@ pub fn ensure_started(app: AppHandle) {
             // spawn_blocking so our own call cannot re-trigger the watcher.
             tokio::time::sleep(Duration::from_millis(400)).await;
             if let Some(path) = log_path.clone() {
-                let prev_state = log_state.clone();
-                if let Ok(updated_state) = tokio::task::spawn_blocking(move || {
-                    let mut state = prev_state;
-                    advance_log_offset_to_eof(&path, &mut state);
-                    state
+                let _ = tokio::task::spawn_blocking(move || {
+                    advance_shared_log_offset_to_eof(&path);
                 })
-                .await
-                {
-                    log_state = updated_state;
-                }
+                .await;
             }
         }
     });
@@ -1437,5 +1782,364 @@ mod tests {
             resolve_hub_started_at(Some(file_ts_touched_later), Some(pid_ts)),
             Some(pid_ts)
         );
+    }
+
+    #[test]
+    fn build_updated_quota_from_groups_clears_stale_and_forbidden_and_updates_models() {
+        let mut prev = QuotaData::new();
+        prev.is_forbidden = true;
+        prev.quota_data_stale = true;
+        prev.quota_summary_stale = true;
+        prev.add_model("gemini-5h".into(), None, 10, "old-reset".into());
+
+        let groups = vec![QuotaSummaryGroup {
+            id: "gemini".into(),
+            name: "Gemini".into(),
+            models: vec!["gemini-2.5-pro".into()],
+            windows: vec![crate::models::quota::QuotaSummaryWindow {
+                id: "gemini-5h".into(),
+                period: "5h".into(),
+                percentage: 88,
+                reset_time: "2099-01-01T00:00:00Z".into(),
+                summary_exhausted: Some(false),
+            }],
+        }];
+
+        let updated = build_updated_quota_from_groups(Some(&prev), groups, 1_700_000_555);
+        assert!(!updated.is_forbidden);
+        assert!(!updated.quota_data_stale);
+        assert!(!updated.quota_summary_stale);
+        assert_eq!(updated.quota_summary_updated_at, Some(1_700_000_555));
+        assert_eq!(updated.last_updated, 1_700_000_555);
+        assert_eq!(updated.models[0].percentage, 88);
+        assert_eq!(updated.models[0].reset_time, "2099-01-01T00:00:00Z");
+        assert_eq!(updated.quota_summary_groups.as_ref().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_bypasses_cooldown_clears_stale_errors_and_advances_log_offset() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering as AtomicOrdering},
+            Arc,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let log_path = dir.path().join("language_server.log");
+        fs::write(&log_path, "boot line\n").unwrap();
+
+        let log_state = Mutex::new(LogTailState::default());
+        {
+            let mut guard = log_state.lock().unwrap();
+            assert!(!poll_log_for_quota_event(&log_path, &mut guard));
+        }
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let rpc_log_path = log_path.clone();
+        let router = Router::new().route(
+            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            post(move || {
+                let hits_clone = hits_clone.clone();
+                let rpc_log_path = rpc_log_path.clone();
+                async move {
+                    hits_clone.fetch_add(1, AtomicOrdering::SeqCst);
+                    let mut file = OpenOptions::new().append(true).open(&rpc_log_path).unwrap();
+                    writeln!(
+                        file,
+                        "INFO handled /exa.language_server_pb.LanguageServerService/{QUOTA_PROCEDURE}"
+                    )
+                    .unwrap();
+                    Json(serde_json::json!({
+                        "response": {
+                            "userEmail": "active@example.test",
+                            "groups": [{
+                                "displayName": "Gemini",
+                                "buckets": [{
+                                    "bucketId": "gemini-5h",
+                                    "window": "5h",
+                                    "remainingFraction": 0.91,
+                                    "resetTime": "2099-01-01T00:00:00Z"
+                                }]
+                            }]
+                        }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let shared = Mutex::new(OfficialQuotaSharedState::default());
+        {
+            let mut state = shared.lock().unwrap();
+            // Active 10-minute cooldown must be bypassed by explicit manual refresh.
+            state.cooldown.record_success("acc-active", Instant::now());
+            assert_eq!(
+                state.cooldown.decision_for(Some("acc-active"), Instant::now()),
+                CooldownDecision::SkipSuccessCooldown
+            );
+        }
+
+        let mut hub = sample_hub("hub_manual.json", Some(4242), Some(SystemTime::now()), Some("hub"));
+        hub.http_port = port;
+
+        let client = local_rpc_client().unwrap();
+        let outcome = refresh_manual_with_deps(
+            None,
+            Some("acc-active"),
+            client,
+            &shared,
+            &log_state,
+            Some(&log_path),
+            false,
+            || async {
+                Ok(Some(OfficialAccountRef {
+                    account_id: "acc-active".into(),
+                    email: "active@example.test".into(),
+                }))
+            },
+            move || async move {
+                Ok(ManualRefreshRuntime {
+                    credential_updated_at: None,
+                    unified_scope_pending_restart: false,
+                    hubs: vec![hub],
+                })
+            },
+            |expected, groups| async move {
+                assert_eq!(expected.account_id, "acc-active");
+                let mut account = crate::models::Account::new(
+                    expected.account_id,
+                    expected.email,
+                    crate::models::TokenData::new("a".into(), "r".into(), 3600, None, None, None),
+                );
+                let mut stale_quota = QuotaData::new();
+                stale_quota.is_forbidden = true;
+                stale_quota.quota_data_stale = true;
+                stale_quota.quota_summary_stale = true;
+                account.quota = Some(stale_quota);
+                account.quota_error = Some(crate::models::QuotaErrorInfo {
+                    code: Some(403),
+                    message: "old error".into(),
+                    reason: Some("FORBIDDEN".into()),
+                    validation_url: None,
+                    timestamp: 1,
+                });
+                let next_quota =
+                    build_updated_quota_from_groups(account.quota.as_ref(), groups, 1_700_000_999);
+                account.update_quota(next_quota);
+                account.quota_error = None;
+                Ok(account)
+            },
+        )
+        .await
+        .unwrap();
+
+        server.abort();
+
+        assert_eq!(hits.load(AtomicOrdering::SeqCst), 1);
+        match outcome {
+            ManualRefreshOutcome::Refreshed(account) => {
+                assert_eq!(account.id, "acc-active");
+                assert!(account.quota_error.is_none());
+                let quota = account.quota.as_ref().unwrap();
+                assert!(!quota.is_forbidden);
+                assert!(!quota.quota_data_stale);
+                assert!(!quota.quota_summary_stale);
+                assert_eq!(
+                    quota.quota_summary_groups.as_ref().unwrap()[0].windows[0].percentage,
+                    91
+                );
+            }
+            other => panic!("expected Refreshed, got {other:?}"),
+        }
+
+        // Own RPC line was skipped cleanly so background watcher won't immediately re-trigger.
+        let mut guard = log_state.lock().unwrap();
+        assert!(!poll_log_for_quota_event(&log_path, &mut guard));
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_freezes_non_active_account_and_handles_missing_active_with_zero_network_calls() {
+        let shared = Mutex::new(OfficialQuotaSharedState::default());
+        let log_state = Mutex::new(LogTailState::default());
+        let client = local_rpc_client().unwrap();
+
+        let frozen = refresh_manual_with_deps(
+            None,
+            Some("acc-other"),
+            client,
+            &shared,
+            &log_state,
+            None,
+            false,
+            || async {
+                Ok(Some(OfficialAccountRef {
+                    account_id: "acc-active".into(),
+                    email: "active@example.test".into(),
+                }))
+            },
+            || async {
+                panic!("runtime hub discovery must not run for frozen non-active accounts");
+            },
+            |_expected, _groups| async {
+                panic!("apply_groups must not run for frozen non-active accounts");
+            },
+        )
+        .await
+        .unwrap();
+
+        match frozen {
+            ManualRefreshOutcome::FrozenNonActiveAccount {
+                requested_id,
+                active_account_id,
+            } => {
+                assert_eq!(requested_id, "acc-other");
+                assert_eq!(active_account_id.as_deref(), Some("acc-active"));
+            }
+            other => panic!("expected FrozenNonActiveAccount, got {other:?}"),
+        }
+
+        let no_active = refresh_manual_with_deps(
+            None,
+            Some("acc-any"),
+            client,
+            &shared,
+            &log_state,
+            None,
+            false,
+            || async { Ok(None) },
+            || async {
+                panic!("runtime hub discovery must not run when no official account is active");
+            },
+            |_expected, _groups| async {
+                panic!("apply_groups must not run when no official account is active");
+            },
+        )
+        .await
+        .unwrap();
+
+        assert!(matches!(
+            no_active,
+            ManualRefreshOutcome::NoMatchingActiveAccount
+        ));
+    }
+
+    #[tokio::test]
+    async fn manual_refresh_enforces_hub_freshness_guard_and_response_email_verification() {
+        use axum::{routing::post, Json, Router};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering as AtomicOrdering},
+            Arc,
+        };
+
+        let client = local_rpc_client().unwrap();
+        let log_state = Mutex::new(LogTailState::default());
+        let t0 = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let t_switch = t0 + Duration::from_secs(120);
+
+        // 1) Stale hub previously bound to acc-old must be rejected before any RPC call.
+        let shared = Mutex::new(OfficialQuotaSharedState::default());
+        let old_hub = sample_hub("hub_stale.json", Some(1111), Some(t0), Some("hub"));
+        {
+            let mut state = shared.lock().unwrap();
+            state
+                .hub_guard
+                .observe_state(Some("acc-old"), Some(&old_hub), Some(t0), false, t0);
+        }
+        let stale_err = refresh_manual_with_deps(
+            None,
+            Some("acc-new"),
+            client,
+            &shared,
+            &log_state,
+            None,
+            false,
+            || async {
+                Ok(Some(OfficialAccountRef {
+                    account_id: "acc-new".into(),
+                    email: "new@example.test".into(),
+                }))
+            },
+            move || async move {
+                Ok(ManualRefreshRuntime {
+                    credential_updated_at: Some(t_switch),
+                    unified_scope_pending_restart: true,
+                    hubs: vec![old_hub],
+                })
+            },
+            |_expected, _groups| async {
+                panic!("apply_groups must not run for a stale hub");
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(stale_err.contains("仍绑定旧账号") || stale_err.contains("尚未重启"));
+
+        // 2) Response with mismatched email must be rejected before apply_groups.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let router = Router::new().route(
+            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            post(move || {
+                let hits_clone = hits_clone.clone();
+                async move {
+                    hits_clone.fetch_add(1, AtomicOrdering::SeqCst);
+                    Json(serde_json::json!({
+                        "response": {
+                            "userEmail": "wrong@example.test",
+                            "groups": [{
+                                "displayName": "Gemini",
+                                "buckets": [{
+                                    "bucketId": "gemini-5h",
+                                    "window": "5h",
+                                    "remainingFraction": 0.5
+                                }]
+                            }]
+                        }
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        let mut mismatch_hub = sample_hub("hub_mismatch.json", Some(2222), Some(t_switch), Some("hub"));
+        mismatch_hub.http_port = port;
+        let fresh_shared = Mutex::new(OfficialQuotaSharedState::default());
+
+        let mismatch_err = refresh_manual_with_deps(
+            None,
+            Some("acc-new"),
+            client,
+            &fresh_shared,
+            &log_state,
+            None,
+            false,
+            || async {
+                Ok(Some(OfficialAccountRef {
+                    account_id: "acc-new".into(),
+                    email: "new@example.test".into(),
+                }))
+            },
+            move || async move {
+                Ok(ManualRefreshRuntime {
+                    credential_updated_at: Some(t0),
+                    unified_scope_pending_restart: false,
+                    hubs: vec![mismatch_hub],
+                })
+            },
+            |_expected, _groups| async {
+                panic!("apply_groups must not run when RPC response email mismatches");
+            },
+        )
+        .await
+        .unwrap_err();
+
+        server.abort();
+        assert_eq!(hits.load(AtomicOrdering::SeqCst), 1);
+        assert!(mismatch_err.contains("跨账号污染"));
     }
 }

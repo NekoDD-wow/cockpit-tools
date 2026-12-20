@@ -77,6 +77,7 @@ pub(super) fn snapshot(account: StoredAccount) -> QuotaSnapshot {
             let data = quota.map(|q| json!({
                 "models": q.models,
                 "credits": q.credits,
+                "quotaSummaryGroups": q.quota_summary_groups,
                 "summaryStale": q.quota_summary_stale.then_some(true),
                 "forbidden": q.is_forbidden.then_some(true),
             })).unwrap_or(Value::Null);
@@ -520,5 +521,48 @@ mod release_quota_tests {
         let result = snapshot(StoredAccount::Zcode(account));
         assert_eq!(result.status, "available");
         assert_eq!(result.data["remaining"], 0.0);
+    }
+
+    #[test]
+    fn antigravity_snapshot_serializes_quota_summary_groups_when_models_empty() {
+        let mut account = models::Account::new(
+            "ag-official".into(),
+            "official@example.test".into(),
+            models::TokenData::new("a".into(), "r".into(), 3600, None, None, None),
+        );
+        let mut quota = models::QuotaData::new();
+        quota.last_updated = 1_700_000_123;
+        quota.quota_summary_updated_at = Some(1_700_000_123);
+        quota.quota_summary_stale = false;
+        quota.is_forbidden = false;
+        quota.quota_summary_groups = Some(vec![models::quota::QuotaSummaryGroup {
+            id: "gemini".into(),
+            name: "Gemini".into(),
+            models: vec!["gemini-2.5-pro".into()],
+            windows: vec![models::quota::QuotaSummaryWindow {
+                id: "gemini-5h".into(),
+                period: "5h".into(),
+                percentage: 82,
+                reset_time: "2099-01-01T00:00:00Z".into(),
+                summary_exhausted: Some(false),
+            }],
+        }]);
+        account.quota = Some(quota);
+        account.usage_updated_at = Some(1_700_000_123);
+
+        let result = snapshot(StoredAccount::Antigravity(account.clone()));
+        assert_eq!(result.status, "available");
+        assert!(!result.refresh_failed());
+        assert_eq!(result.updated_at, Some(1_700_000_123));
+        assert!(result.data.get("models").is_none());
+        let groups = result.data["quotaSummaryGroups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["id"], "gemini");
+        assert_eq!(groups[0]["windows"][0]["percentage"], 82);
+
+        // Empty summary groups and empty models remain unavailable.
+        account.quota.as_mut().unwrap().quota_summary_groups = Some(Vec::new());
+        let empty = snapshot(StoredAccount::Antigravity(account));
+        assert_eq!(empty.status, "unavailable");
     }
 }

@@ -1130,7 +1130,47 @@ pub fn update_account_quota(queried: &Account, quota: QuotaData) -> Result<(), S
     save_account_quota(account, quota)
 }
 
-fn save_account_quota(mut account: Account, mut quota: QuotaData) -> Result<(), String> {
+/// 原子写入官方本地 RPC 返回的配额摘要；当摘要包含有效分组时同步清理历史错误标记。
+pub(crate) fn update_account_official_quota(
+    queried: &Account,
+    quota: QuotaData,
+) -> Result<Account, String> {
+    let _lock = lock_account_index()?;
+    let account = load_account(&queried.id)?;
+    if account.created_at != queried.created_at
+        || account.storage_generation != queried.storage_generation
+    {
+        return Err(QUOTA_REFRESH_ACCOUNT_REIMPORTED.to_string());
+    }
+    if !same_oauth_credentials(&account.token, &queried.token) {
+        return Err("Antigravity OAuth credentials changed during quota refresh".to_owned());
+    }
+    if quota_check_is_newer(&account, queried.agy_quota_check.as_ref())
+        || account
+            .quota
+            .as_ref()
+            .is_some_and(|stored| stored.last_updated > quota.last_updated)
+    {
+        return Ok(account);
+    }
+    let clear_quota_error = !quota.is_forbidden
+        && !quota.quota_summary_stale
+        && quota
+            .quota_summary_groups
+            .as_ref()
+            .is_some_and(|groups| !groups.is_empty());
+    save_account_quota_inner(account, quota, clear_quota_error)
+}
+
+fn save_account_quota(account: Account, quota: QuotaData) -> Result<(), String> {
+    save_account_quota_inner(account, quota, false).map(|_| ())
+}
+
+fn save_account_quota_inner(
+    mut account: Account,
+    mut quota: QuotaData,
+    clear_quota_error: bool,
+) -> Result<Account, String> {
     use modules::platform_quota_history::{self, Platform};
 
     let history = platform_quota_history::antigravity_metrics(&quota);
@@ -1164,12 +1204,15 @@ fn save_account_quota(mut account: Account, mut quota: QuotaData) -> Result<(), 
                 account.update_quota(merged_quota);
                 account.usage_updated_at = Some(chrono::Utc::now().timestamp());
                 save_account(&account)?;
-                return Ok(());
+                return Ok(account);
             }
         }
     }
 
     account.update_quota(quota);
+    if clear_quota_error {
+        account.quota_error = None;
+    }
     account.usage_updated_at = Some(chrono::Utc::now().timestamp());
     save_account(&account)?;
     platform_quota_history::record(
@@ -1182,12 +1225,38 @@ fn save_account_quota(mut account: Account, mut quota: QuotaData) -> Result<(), 
     if let Some(ref quota) = account.quota {
         let _ = modules::quota_cache::write_quota_cache("authorized", &account.email, quota);
     }
-    Ok(())
+    Ok(account)
 }
 
 pub(super) async fn refresh_account_quota_in_background(account_id: String) -> Result<(), String> {
     if modules::config::antigravity_offline_switch_mode() {
-        modules::logger::log_info("[纯切号] 跳过 Antigravity 后台配额刷新");
+        let app = crate::get_app_handle();
+        match modules::antigravity_official_quota::refresh_manual(app, Some(&account_id)).await {
+            Ok(modules::antigravity_official_quota::ManualRefreshOutcome::Refreshed(_)) => {
+                if let Some(app) = app {
+                    let _ = modules::tray::update_tray_menu(app);
+                }
+            }
+            Ok(modules::antigravity_official_quota::ManualRefreshOutcome::FrozenNonActiveAccount {
+                requested_id,
+                active_account_id,
+            }) => {
+                modules::logger::log_info(&format!(
+                    "[纯切号] 跳过非当前活跃账号的后台配额刷新: requested_id={requested_id}, active_account_id={}",
+                    active_account_id.as_deref().unwrap_or("<none>")
+                ));
+            }
+            Ok(modules::antigravity_official_quota::ManualRefreshOutcome::NoMatchingActiveAccount) => {
+                modules::logger::log_info(
+                    "[纯切号] 未检测到匹配的当前官方活跃账号，跳过后台配额刷新",
+                );
+            }
+            Err(err) => {
+                modules::logger::log_warn(&format!(
+                    "[纯切号] 后台通过官方本地 RPC 刷新当前活跃账号配额失败 (account_id={account_id}): {err}"
+                ));
+            }
+        }
         return Ok(());
     }
     let mut account = tokio::task::spawn_blocking(move || load_account(&account_id))
@@ -2455,14 +2524,41 @@ pub async fn refresh_all_quotas_logic(
     use tokio::sync::Semaphore;
 
     if modules::config::antigravity_offline_switch_mode() {
-        modules::logger::log_info("[纯切号] 跳过 Antigravity 配额批量刷新");
-        return Ok(RefreshStats {
-            total: 0,
-            success: 0,
-            failed: 0,
-            details: Vec::new(),
-            refreshed_account_ids: std::collections::HashSet::new(),
-        });
+        modules::logger::log_info(
+            "[纯切号] Antigravity 批量刷新改为仅通过官方本地 RPC 刷新当前活跃账号",
+        );
+        return match modules::antigravity_official_quota::refresh_manual(None, None).await {
+            Ok(modules::antigravity_official_quota::ManualRefreshOutcome::Refreshed(account)) => {
+                let mut refreshed_account_ids = HashSet::new();
+                refreshed_account_ids.insert(account.id);
+                Ok(RefreshStats {
+                    total: 1,
+                    success: 1,
+                    failed: 0,
+                    details: Vec::new(),
+                    refreshed_account_ids,
+                })
+            }
+            Ok(modules::antigravity_official_quota::ManualRefreshOutcome::NoMatchingActiveAccount)
+            | Ok(
+                modules::antigravity_official_quota::ManualRefreshOutcome::FrozenNonActiveAccount {
+                    ..
+                },
+            ) => Ok(RefreshStats {
+                total: 0,
+                success: 0,
+                failed: 0,
+                details: Vec::new(),
+                refreshed_account_ids: HashSet::new(),
+            }),
+            Err(err) => Ok(RefreshStats {
+                total: 1,
+                success: 0,
+                failed: 1,
+                details: vec![format!("官方本地 RPC 刷新失败: {err}")],
+                refreshed_account_ids: HashSet::new(),
+            }),
+        };
     }
 
     // 自动刷新与手动单账号刷新保持相同的请求节奏，避免多个账号同时触发
@@ -2666,9 +2762,34 @@ pub async fn fetch_quota_with_fresh_token(
     skip_cache: bool,
 ) -> crate::error::AppResult<QuotaData> {
     if modules::config::antigravity_offline_switch_mode() {
-        return Err(crate::error::AppError::Account(
-            "纯切号模式已开启：跳过 Antigravity 配额查询，所有请求交由官方客户端处理".into(),
-        ));
+        return match modules::antigravity_official_quota::refresh_manual(None, Some(&account.id))
+            .await
+        {
+            Ok(modules::antigravity_official_quota::ManualRefreshOutcome::Refreshed(updated)) => {
+                let quota = updated.quota.clone().ok_or_else(|| {
+                    crate::error::AppError::Account("官方本地 RPC 返回空的配额数据".into())
+                })?;
+                *account = updated;
+                Ok(quota)
+            }
+            Ok(
+                modules::antigravity_official_quota::ManualRefreshOutcome::FrozenNonActiveAccount {
+                    ..
+                },
+            ) => Err(crate::error::AppError::Account(format!(
+                "{}: 纯离线模式已冻结其他账号的旧额度请求，仅支持通过官方本地 RPC 刷新当前活跃账号",
+                modules::antigravity_official_quota::OFFLINE_FROZEN_ACCOUNT_ERROR_PREFIX
+            ))),
+            Ok(
+                modules::antigravity_official_quota::ManualRefreshOutcome::NoMatchingActiveAccount,
+            ) => Err(crate::error::AppError::Account(format!(
+                "{}: 纯离线模式下未检测到匹配的当前官方活跃账号，请先启动官方客户端",
+                modules::antigravity_official_quota::OFFLINE_NO_ACTIVE_ACCOUNT_ERROR_PREFIX
+            ))),
+            Err(err) => Err(crate::error::AppError::Account(format!(
+                "官方本地 RPC 刷新失败: {err}"
+            ))),
+        };
     }
     let started_at = chrono::Utc::now().timestamp_micros();
     let agy_only = modules::config::antigravity_quota_agy_only();

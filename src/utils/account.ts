@@ -1,11 +1,111 @@
 import getAntigravityTierBadge, { type AntigravitySubscriptionTier, type AntigravityTierBadge } from './antigravityTier.mjs';
 import type { TFunction } from 'i18next';
 import { Account, AgyCliDiagnostic, QuotaData } from '../types/account';
+import { refreshAccountBatch } from './accountRefreshBatch';
 import {
   AUTH_RECOMMENDED_LABELS,
   getAntigravityDisplayModelsFromQuota,
   getAntigravityModelDisplayName,
 } from './antigravityModels';
+
+export const ANTIGRAVITY_OFFLINE_FROZEN_ACCOUNT_CODE = 'ANTIGRAVITY_OFFLINE_FROZEN_ACCOUNT';
+export const ANTIGRAVITY_OFFLINE_NO_ACTIVE_ACCOUNT_CODE = 'ANTIGRAVITY_OFFLINE_NO_ACTIVE_ACCOUNT';
+
+const DEFAULT_OFFLINE_FROZEN_ACCOUNT_MESSAGE =
+  '纯离线模式已冻结其他账号的旧额度请求，仅支持通过官方本地 RPC 刷新当前活跃账号';
+const DEFAULT_OFFLINE_NO_ACTIVE_ACCOUNT_MESSAGE =
+  '纯离线模式下未检测到匹配的当前官方活跃账号，请先启动官方客户端';
+
+function readErrorText(error: unknown): string {
+  if (typeof error === 'string') return error;
+  if (error instanceof Error) return error.message;
+  if (
+    error &&
+    typeof error === 'object' &&
+    'message' in error &&
+    typeof (error as { message?: unknown }).message === 'string'
+  ) {
+    return (error as { message: string }).message;
+  }
+  return error == null ? '' : String(error);
+}
+
+export function isAntigravityOfflineFrozenError(
+  error: unknown,
+  options?: { includeNoActiveAccount?: boolean },
+): boolean {
+  const message = readErrorText(error);
+  if (!message) return false;
+  if (message.includes(ANTIGRAVITY_OFFLINE_FROZEN_ACCOUNT_CODE)) {
+    return true;
+  }
+  if (
+    options?.includeNoActiveAccount &&
+    message.includes(ANTIGRAVITY_OFFLINE_NO_ACTIVE_ACCOUNT_CODE)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function formatAntigravityOfflineErrorMessage(error: unknown): string {
+  const message = readErrorText(error).trim();
+  for (const [code, fallback] of [
+    [ANTIGRAVITY_OFFLINE_FROZEN_ACCOUNT_CODE, DEFAULT_OFFLINE_FROZEN_ACCOUNT_MESSAGE],
+    [ANTIGRAVITY_OFFLINE_NO_ACTIVE_ACCOUNT_CODE, DEFAULT_OFFLINE_NO_ACTIVE_ACCOUNT_MESSAGE],
+  ] as const) {
+    const index = message.indexOf(code);
+    if (index !== -1) {
+      const detail = message
+        .slice(index + code.length)
+        .replace(/^[\s:：-]+/, '')
+        .trim();
+      return detail || fallback;
+    }
+  }
+  return message.replace(/^Error:\s*/i, '').trim();
+}
+
+export function shouldSkipAntigravitySilentBackgroundRefresh(
+  platformId: string | null | undefined,
+  offlineSwitchMode: boolean,
+): boolean {
+  return offlineSwitchMode && (platformId === 'antigravity' || platformId === 'antigravity_ide');
+}
+
+export interface AntigravityOfflineAwareBatchResult {
+  succeeded: number;
+  failed: number;
+  frozen: number;
+  firstError: string | undefined;
+  firstFrozenMessage: string | undefined;
+}
+
+export async function refreshAntigravityAccountBatch<T>(
+  targets: readonly T[],
+  refresh: (target: T) => Promise<unknown>,
+  options?: { includeNoActiveAccount?: boolean },
+): Promise<AntigravityOfflineAwareBatchResult> {
+  let frozen = 0;
+  let firstFrozenMessage: string | undefined;
+  const result = await refreshAccountBatch(targets, async (target) => {
+    try {
+      return await refresh(target);
+    } catch (error) {
+      if (isAntigravityOfflineFrozenError(error, options)) {
+        frozen++;
+        firstFrozenMessage ??= formatAntigravityOfflineErrorMessage(error);
+        return 'skipped';
+      }
+      throw error;
+    }
+  });
+  return {
+    ...result,
+    frozen,
+    firstFrozenMessage,
+  };
+}
 
 export function getAntigravityQuotaRefreshError(account: Account) {
   const error = account.quota_error;

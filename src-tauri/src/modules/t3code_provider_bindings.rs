@@ -2319,16 +2319,24 @@ async fn write_provider_account(
 
             routing.insert("authMethod".into(), json!("oauth-personal"));
             if prepare_and_verify {
-                verified_cache = verify_and_cache_antigravity_profile(
-                    state_dir,
-                    &instance_id,
-                    &ag_display_name,
-                    ag_enabled,
-                    ag_binary_path.as_deref(),
-                    &ag_email,
-                    proxy.as_ref().and_then(|prepared| prepared.overrides.as_deref()),
-                )
-                .await?;
+                if crate::modules::config::antigravity_offline_switch_mode() {
+                    crate::modules::logger::log_info(&format!(
+                        "[纯切号] 跳过 T3 Code Antigravity 实例 {} 的 agy acp 在线验证，保持纯离线绑定安全",
+                        instance_id
+                    ));
+                    remove_provider_status_cache(state_dir, &instance_id);
+                } else {
+                    verified_cache = verify_and_cache_antigravity_profile(
+                        state_dir,
+                        &instance_id,
+                        &ag_display_name,
+                        ag_enabled,
+                        ag_binary_path.as_deref(),
+                        &ag_email,
+                        proxy.as_ref().and_then(|prepared| prepared.overrides.as_deref()),
+                    )
+                    .await?;
+                }
             } else {
                 remove_provider_status_cache(state_dir, &instance_id);
             }
@@ -2763,6 +2771,37 @@ async fn verify_and_cache_antigravity_profile(
     account_email: &str,
     proxy_overrides: Option<&[(String, String)]>,
 ) -> Result<Option<Value>, String> {
+    verify_and_cache_antigravity_profile_with_offline_flag(
+        state_dir,
+        instance_id,
+        display_name,
+        enabled,
+        configured_binary,
+        account_email,
+        proxy_overrides,
+        crate::modules::config::antigravity_offline_switch_mode(),
+    )
+    .await
+}
+
+async fn verify_and_cache_antigravity_profile_with_offline_flag(
+    state_dir: &Path,
+    instance_id: &str,
+    display_name: &str,
+    enabled: bool,
+    configured_binary: Option<&str>,
+    account_email: &str,
+    proxy_overrides: Option<&[(String, String)]>,
+    offline_switch_mode: bool,
+) -> Result<Option<Value>, String> {
+    if offline_switch_mode {
+        crate::modules::logger::log_info(&format!(
+            "[纯切号] 跳过 T3 Code Antigravity 实例 {} 的 agy acp 在线验证，保持纯离线绑定安全",
+            instance_id
+        ));
+        remove_provider_status_cache(state_dir, instance_id);
+        return Ok(None);
+    }
     let Some(agy_bin) = launch_paths::resolve_antigravity_for_probe(state_dir, configured_binary) else {
         remove_provider_status_cache(state_dir, instance_id);
         return Ok(None);
@@ -3617,4 +3656,35 @@ fn sync_t3_direct_models(home: &std::path::Path, account_id: &str) -> Result<(),
         codex_account::sync_discovered_provider_catalog_to_dir(home, &account)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod offline_guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn offline_switch_mode_skips_antigravity_acp_verification_and_clears_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_file = provider_cache_path(dir.path(), "inst-offline");
+        if let Some(parent) = cache_file.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&cache_file, r#"{"stale":true}"#).unwrap();
+
+        let result = verify_and_cache_antigravity_profile_with_offline_flag(
+            dir.path(),
+            "inst-offline",
+            "Antigravity",
+            true,
+            None,
+            "bound@example.invalid",
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+
+        assert!(result.is_none());
+        assert!(!cache_file.exists());
+    }
 }

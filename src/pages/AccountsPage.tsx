@@ -43,13 +43,15 @@ import { useAntigravityProxyStore } from '../stores/useAntigravityProxyStore'
 import { setAntigravityRuntimeTarget, type AntigravityLaunchClient, type AntigravityRuntimeTarget } from '../utils/antigravityRuntimeTarget'
 import { useAccountStore } from '../stores/useAccountStore'
 import * as accountService from '../services/accountService'
-import { refreshAccountBatch } from '../utils/accountRefreshBatch'
 import { AntigravityPostSwitchLaunchError } from '../utils/antigravitySwitchError'
 import { Account } from '../types/account'
 import { Page } from '../types/navigation'
 import {
+  formatAntigravityOfflineErrorMessage,
   getAntigravityQuotaRefreshError,
   getAntigravityTierBadge,
+  isAntigravityOfflineFrozenError,
+  refreshAntigravityAccountBatch,
 } from '../utils/account'
 import { formatGoogleValidationUrl } from '../utils/googleValidationUrl'
 import { listen, UnlistenFn } from '@tauri-apps/api/event'
@@ -1316,13 +1318,20 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       await fetchCurrentAccount(antigravityRuntimeTarget)
       const latestAccounts = useAccountStore.getState().accounts
       const accountsWithoutQuota = latestAccounts.filter(
-        (acc) => !acc.pending_oauth && !acc.quota?.models?.length
+        (acc) => !acc.pending_oauth && !acc.quota?.models?.length && !acc.quota?.quota_summary_groups?.length
       )
       if (accountsWithoutQuota.length > 0) {
-        await Promise.allSettled(
+        const results = await Promise.allSettled(
           accountsWithoutQuota.map((acc) => refreshQuota(acc.id, antigravityRuntimeTarget))
         )
-        await fetchAccounts()
+        const hasNonFrozenResult = results.some(
+          (result) =>
+            result.status === 'fulfilled' ||
+            !isAntigravityOfflineFrozenError(result.reason, { includeNoActiveAccount: true })
+        )
+        if (hasNonFrozenResult) {
+          await fetchAccounts()
+        }
       }
       loadVerificationHistory()
     }).then((fn) => {
@@ -1470,13 +1479,26 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     }
   }, [])
 
-  const handleRefresh = async (accountId: string, target = antigravityRuntimeTarget) => {
+  const handleRefresh = async (
+    accountId: string,
+    target = antigravityRuntimeTarget,
+    options?: { silentFrozen?: boolean },
+  ) => {
     setRefreshing((prev) => new Set(prev).add(accountId))
+    if (!options?.silentFrozen) {
+      setMessage(null)
+    }
     try {
       await refreshQuota(accountId, target)
       setRefreshResult((prev) => ({ ...prev, [accountId]: 'success' }))
       setTimeout(() => setRefreshResult((prev) => { const next = { ...prev }; delete next[accountId]; return next }), 2000)
     } catch (e) {
+      if (isAntigravityOfflineFrozenError(e, { includeNoActiveAccount: true })) {
+        if (!options?.silentFrozen) {
+          setMessage({ text: formatAntigravityOfflineErrorMessage(e) })
+        }
+        return
+      }
       console.error(e)
       setRefreshResult((prev) => ({ ...prev, [accountId]: 'error' }))
       setTimeout(() => setRefreshResult((prev) => { const next = { ...prev }; delete next[accountId]; return next }), 2000)
@@ -1494,8 +1516,10 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
         // 分组内刷新：只刷新该组的账号
         const groupAccountIds = new Set(grouping.activeGroup.accountIds)
         const groupAccounts = accounts.filter((acc) => groupAccountIds.has(acc.id))
-        const result = await refreshAccountBatch(
-          groupAccounts, (account) => refreshQuota(account.id, antigravityRuntimeTarget),
+        const result = await refreshAntigravityAccountBatch(
+          groupAccounts,
+          (account) => refreshQuota(account.id, antigravityRuntimeTarget),
+          { includeNoActiveAccount: true },
         )
         if (result.failed) {
           setMessage({
@@ -1504,13 +1528,30 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
               : t('common.shared.refreshFailed', { error: result.firstError }),
             tone: 'error',
           })
+        } else if (!result.succeeded && result.frozen > 0 && result.firstFrozenMessage) {
+          setMessage({
+            text: result.firstFrozenMessage,
+          })
         }
       } else {
         const stats = await refreshAllQuotas()
-        setRefreshWarnings(buildWarningMapFromDetails(stats.details || []))
+        const warnings = buildWarningMapFromDetails(stats.details || [])
+        setRefreshWarnings(warnings)
+        if (stats.failed > 0 && Object.keys(warnings).length === 0 && stats.details?.[0]) {
+          const firstDetail = stats.details[0]
+          if (isAntigravityOfflineFrozenError(firstDetail, { includeNoActiveAccount: true })) {
+            setMessage({ text: formatAntigravityOfflineErrorMessage(firstDetail) })
+          } else {
+            setMessage({ text: t('common.shared.refreshFailed', { error: firstDetail }), tone: 'error' })
+          }
+        }
       }
     } catch (e) {
-      setMessage({ text: t('common.shared.refreshFailed', { error: String(e) }), tone: 'error' })
+      if (isAntigravityOfflineFrozenError(e, { includeNoActiveAccount: true })) {
+        setMessage({ text: formatAntigravityOfflineErrorMessage(e) })
+      } else {
+        setMessage({ text: t('common.shared.refreshFailed', { error: String(e) }), tone: 'error' })
+      }
     } finally {
       loadVerificationHistory()
       setRefreshingAll(false)
@@ -1901,8 +1942,18 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
     try {
       const imported = await accountService.importFromOldTools()
       await fetchAccounts()
-      await Promise.allSettled(imported.map((acc) => refreshQuota(acc.id, antigravityRuntimeTarget)))
-      await fetchAccounts()
+      const refreshResults = await Promise.allSettled(
+        imported.map((acc) => refreshQuota(acc.id, antigravityRuntimeTarget))
+      )
+      if (
+        refreshResults.some(
+          (result) =>
+            result.status === 'fulfilled' ||
+            !isAntigravityOfflineFrozenError(result.reason, { includeNoActiveAccount: true })
+        )
+      ) {
+        await fetchAccounts()
+      }
       await assignAccountsToAddTargetGroup(imported)
       if (imported.length === 0) {
         setAddStatus('error')
@@ -1931,7 +1982,7 @@ export function useAccountsPageController({ onNavigate }: AccountsPageProps) {
       const imported = await accountService.importFromLocal(target)
       await fetchAccounts({ background: true, fresh: true })
       // Quota failures belong to the imported account's refresh status.
-      void handleRefresh(imported.id, target)
+      void handleRefresh(imported.id, target, { silentFrozen: true })
       const success = t('messages.importLocalSuccess', { email: maskAccountText(imported.email) })
       try {
         await assignAccountsToAddTargetGroup([imported])

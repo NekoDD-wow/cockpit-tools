@@ -460,6 +460,21 @@ pub async fn set_current_account(
 #[tauri::command]
 pub async fn fetch_account_quota(account_id: String) -> AppResult<models::Account> {
     let mut account = modules::load_account(&account_id).map_err(AppError::Account)?;
+    if modules::config::antigravity_offline_switch_mode() {
+        let _quota = modules::fetch_quota_with_fresh_token(&mut account, true).await?;
+        if let Some(app) = crate::get_app_handle() {
+            let _ = app.emit(
+                "accounts:changed",
+                serde_json::json!({
+                    "platformId": "antigravity",
+                    "accountId": account.id,
+                    "reason": "automatic-quota-refresh",
+                }),
+            );
+            let _ = crate::modules::tray::update_tray_menu(app);
+        }
+        return Ok(account);
+    }
     let quota = modules::fetch_quota_with_fresh_token(&mut account, true).await?;
     modules::update_account_quota(&account, quota).map_err(AppError::Account)?;
     // 重载账号，包含写入的 quota_error 等最新信息
@@ -496,13 +511,31 @@ pub async fn refresh_all_quotas(
             }
         }
         #[cfg(target_os = "windows")]
-        if let Err(error) = super::antigravity_legacy_instance::run_named_auto_switches(
-            &stats.refreshed_account_ids,
-        ).await {
-            modules::logger::log_warn(&format!("[AutoSwitch] 副实例自动切号检查失败: {error}"));
+        if !modules::config::antigravity_offline_switch_mode() {
+            if let Err(error) = super::antigravity_legacy_instance::run_named_auto_switches(
+                &stats.refreshed_account_ids,
+            )
+            .await
+            {
+                modules::logger::log_warn(&format!(
+                    "[AutoSwitch] 副实例自动切号检查失败: {error}"
+                ));
+            }
         }
         #[cfg(not(target_os = "windows"))]
         let _ = stats;
+        if modules::config::antigravity_offline_switch_mode() && stats.success > 0 {
+            for account_id in &stats.refreshed_account_ids {
+                let _ = app.emit(
+                    "accounts:changed",
+                    serde_json::json!({
+                        "platformId": "antigravity",
+                        "accountId": account_id,
+                        "reason": "automatic-quota-refresh",
+                    }),
+                );
+            }
+        }
         if !switched {
             if let Err(e) = modules::account::run_quota_alert_if_needed() {
                 modules::logger::log_warn(&format!("[QuotaAlert] 预警检查失败: {}", e));
@@ -556,6 +589,21 @@ async fn refresh_current_quota_for_target(
     runtime_target: Option<String>,
     skip_if_live_synced: bool,
 ) -> Result<bool, String> {
+    if modules::config::antigravity_offline_switch_mode() {
+        return match modules::antigravity_official_quota::refresh_manual(Some(&app), None)
+            .await
+            .map_err(|err| format!("官方本地 RPC 刷新失败: {err}"))?
+        {
+            modules::antigravity_official_quota::ManualRefreshOutcome::Refreshed(_) => {
+                evaluate_antigravity_after_quota_update(&app, runtime_target.as_deref()).await?;
+                Ok(true)
+            }
+            modules::antigravity_official_quota::ManualRefreshOutcome::NoMatchingActiveAccount
+            | modules::antigravity_official_quota::ManualRefreshOutcome::FrozenNonActiveAccount {
+                ..
+            } => Ok(false),
+        };
+    }
     let Some(account) = get_current_account(runtime_target.clone()).await? else {
         return Ok(false);
     };

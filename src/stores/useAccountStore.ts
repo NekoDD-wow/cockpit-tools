@@ -2,7 +2,10 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import { Account, AccountNoteUpdate, QuotaData, RefreshStats, TokenData } from '../types/account';
 import * as accountService from '../services/accountService';
-import { getAntigravityQuotaRefreshError } from '../utils/account';
+import {
+  getAntigravityQuotaRefreshError,
+  isAntigravityOfflineFrozenError,
+} from '../utils/account';
 import { emitAccountsChanged, emitCurrentAccountChanged } from '../utils/accountSyncEvents';
 import { replaceLegacyAccountDisplayCache } from '../utils/providerAccountDisplayCache';
 import {
@@ -408,6 +411,7 @@ export const useAccountStore = create<AccountState>()(
 
     refreshQuota: async (accountId: string, runtimeTarget) => {
         const target = resolveRuntimeTarget(runtimeTarget);
+        let skipCurrentAccountReload = false;
         try {
             const updatedAccount = await accountService.fetchAccountQuota(accountId);
             // 成功：后端已更新该账号并返回最新状态（包含 quota_error），局部更新该账号，保持滚动位置不变
@@ -447,6 +451,10 @@ export const useAccountStore = create<AccountState>()(
                 throw new Error("403 Forbidden");
             }
         } catch (e) {
+            if (isAntigravityOfflineFrozenError(e, { includeNoActiveAccount: true })) {
+                skipCurrentAccountReload = true;
+                throw e;
+            }
             // Token 级别失败（如 invalid_grant 会改变 disabled 状态）：全量刷新确保数据正确
             // 如果是我们自己 throw 的配额错误，因为状态已经局部更新，不再需要全量刷新
             const isQuotaError = e instanceof Error && (
@@ -458,7 +466,9 @@ export const useAccountStore = create<AccountState>()(
             }
             throw e;
         } finally {
-            await get().fetchCurrentAccount(target);
+            if (!skipCurrentAccountReload) {
+                await get().fetchCurrentAccount(target);
+            }
         }
     },
 
