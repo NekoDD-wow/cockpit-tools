@@ -744,17 +744,48 @@ fn build_updated_quota_from_groups(
 ) -> QuotaData {
     let mut quota = existing_quota.cloned().unwrap_or_else(QuotaData::new);
     // The UI checks window-level `models` entries before falling back to the
-    // summary groups. Refresh any existing summary-window rows in place so
-    // previous values cannot mask the freshly fetched official summary.
+    // summary groups, and `platform_quota_history` / `quota_calibration` read
+    // summary-window rows (`gemini-weekly`, `gemini-5h`, `3p-weekly`, ...) from
+    // `quota.models`. Upsert every active summary window so freshly imported
+    // offline accounts populate quota history & calibration while refreshing
+    // existing rows in place across case/canonical-id aliases.
     for group in &groups {
         for window in &group.windows {
+            if window.id.trim().is_empty()
+                || crate::models::quota::QuotaSummaryWindow::is_retired_argon(&window.id)
+            {
+                continue;
+            }
             let canonical = window.canonical_id();
+            let mut matched = false;
             for model in &mut quota.models {
-                if model.name == window.id || model.name == canonical {
+                let model_trimmed = model.name.trim();
+                let model_canonical = crate::models::quota::QuotaSummaryWindow {
+                    id: model_trimmed.to_owned(),
+                    period: String::new(),
+                    percentage: 0,
+                    reset_time: String::new(),
+                    summary_exhausted: None,
+                }
+                .canonical_id();
+                if model_trimmed.eq_ignore_ascii_case(&window.id)
+                    || model_trimmed.eq_ignore_ascii_case(&canonical)
+                    || model_canonical.eq_ignore_ascii_case(&canonical)
+                {
                     model.percentage = window.percentage;
                     model.reset_time = window.reset_time.clone();
                     model.summary_exhausted = window.summary_exhausted;
+                    matched = true;
                 }
+            }
+            if !matched {
+                quota.models.push(crate::models::quota::ModelQuota {
+                    name: window.id.clone(),
+                    display_name: None,
+                    percentage: window.percentage,
+                    reset_time: window.reset_time.clone(),
+                    summary_exhausted: window.summary_exhausted,
+                });
             }
         }
     }
@@ -1832,6 +1863,93 @@ mod tests {
         assert_eq!(updated.models[0].percentage, 88);
         assert_eq!(updated.models[0].reset_time, "2099-01-01T00:00:00Z");
         assert_eq!(updated.quota_summary_groups.as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn build_updated_quota_from_groups_upserts_calibration_metrics_and_preserves_blank_period_weekly_gate() {
+        let now_ms = 1_796_299_200_000_i64; // 2026-12-03T12:00:00Z
+        let past = "2026-12-03T11:59:00Z";
+        let future = "2026-12-04T12:00:00Z";
+
+        // Fresh offline account (no prior models) receives RPC payload where
+        // weekly window has blank period (v1.6.5 weekly-gate regression case).
+        let payload = serde_json::json!({
+            "groups": [
+                {
+                    "displayName": "Gemini",
+                    "description": "Models within this group: gemini-4-helium-high, gemini-4-hydrogen-high",
+                    "buckets": [
+                        {
+                            "bucketId": "gemini-5h",
+                            "window": "5h",
+                            "remainingFraction": 0.0,
+                            "resetTime": past
+                        },
+                        {
+                            "bucketId": "gemini-weekly",
+                            "window": "",
+                            "remainingFraction": 0.0,
+                            "resetTime": future
+                        }
+                    ]
+                },
+                {
+                    "displayName": "Claude",
+                    "buckets": [
+                        {
+                            "bucketId": "3p-weekly",
+                            "window": " WEEKLY ",
+                            "remainingFraction": 0.72,
+                            "resetTime": future
+                        }
+                    ]
+                }
+            ]
+        });
+        let groups = QuotaSummaryGroup::without_retired_argon(
+            QuotaSummaryGroup::parse(&payload).expect("valid RPC groups"),
+        );
+
+        let updated = build_updated_quota_from_groups(None, groups.clone(), 1_796_299_200);
+        let metric_keys: Vec<String> =
+            crate::modules::platform_quota_history::antigravity_metrics(&updated)
+                .into_iter()
+                .map(|m| m.key)
+                .collect();
+        assert!(metric_keys.contains(&"gemini-5h".to_string()));
+        assert!(metric_keys.contains(&"gemini-weekly".to_string()));
+        assert!(metric_keys.contains(&"3p-weekly".to_string()));
+
+        // Blank weekly period normalized by QuotaSummaryGroup::parse must keep
+        // the expired gemini-5h window gated at 0% until the weekly reset passes.
+        let effective = updated.effective_at(now_ms);
+        let gemini_5h = effective
+            .models
+            .iter()
+            .find(|m| m.name == "gemini-5h")
+            .unwrap();
+        assert_eq!(gemini_5h.percentage, 0);
+
+        // Case-insensitive & canonical alias refresh updates existing rows in place without duplicates.
+        let mut legacy = QuotaData::new();
+        legacy.add_model("gemini:WEEKLY".into(), None, 50, past.into());
+        legacy.add_model("claude:weekly".into(), None, 10, past.into());
+        let refreshed = build_updated_quota_from_groups(Some(&legacy), groups, 1_796_299_201);
+        assert_eq!(
+            refreshed
+                .models
+                .iter()
+                .filter(|m| m.name.eq_ignore_ascii_case("gemini:weekly") || m.name == "gemini-weekly")
+                .count(),
+            1
+        );
+        let updated_claude = refreshed
+            .models
+            .iter()
+            .find(|m| m.name == "claude:weekly")
+            .unwrap();
+        assert_eq!(updated_claude.percentage, 72);
+        assert_eq!(updated_claude.reset_time, future);
     }
 
     #[tokio::test]
