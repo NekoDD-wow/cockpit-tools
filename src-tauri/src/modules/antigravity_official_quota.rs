@@ -796,6 +796,7 @@ fn build_updated_quota_from_groups(
     if has_valid_groups {
         quota.is_forbidden = false;
         quota.quota_data_stale = false;
+        quota.quota_unsupported = None;
     }
     quota.last_updated = now;
     quota
@@ -2277,5 +2278,37 @@ mod tests {
         server.abort();
         assert_eq!(hits.load(AtomicOrdering::SeqCst), 1);
         assert!(mismatch_err.contains("跨账号污染"));
+    }
+
+    #[test]
+    fn valid_official_groups_clear_stale_quota_unsupported_and_preserve_tier() {
+        let mut existing = QuotaData::new();
+        existing.subscription_tier = Some("g1-pro-tier".into());
+        existing.tier_id = Some("g1-pro-tier".into());
+        existing.quota_unsupported = Some(true);
+        existing.is_forbidden = true;
+
+        let groups = QuotaSummaryGroup::parse(&serde_json::json!({
+            "groups": [{
+                "displayName": "Gemini",
+                "buckets": [{
+                    "bucketId": "gemini-5h",
+                    "window": "5h",
+                    "remainingFraction": 0.8,
+                    "resetTime": "2026-12-23T00:00:00Z"
+                }]
+            }]
+        }))
+        .unwrap();
+
+        let updated = build_updated_quota_from_groups(Some(&existing), groups, 1_700_000_123);
+        assert_eq!(updated.quota_unsupported, None);
+        assert!(!updated.is_forbidden);
+        assert!(!updated.quota_data_stale);
+        assert_eq!(updated.subscription_tier.as_deref(), Some("g1-pro-tier"));
+        assert_eq!(updated.tier_id.as_deref(), Some("g1-pro-tier"));
+        assert_eq!(updated.models.len(), 1);
+        assert_eq!(updated.models[0].name, "gemini-5h");
+        assert_eq!(updated.models[0].percentage, 80);
     }
 }
