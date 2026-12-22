@@ -9,6 +9,7 @@ import { ProviderAccountProxyButton } from '../components/codex/ProviderAccountP
 import { LaunchPathSettingsButton } from '../components/LaunchPathSettingsButton';
 import { useDurableUiBooleanSetting, useDurableUiSetting } from '../hooks/useDurableUiSetting';
 import { previewDurableUiSetting } from '../utils/durableUiSettings';
+import { formatProxyLaunchError } from '../utils/proxyLaunchError';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   AlertTriangle,
@@ -1658,7 +1659,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
       }
       setMessage({
         text: t('messages.switchFailed', {
-          error: String(error),
+          error: formatProxyLaunchError(t, error) ?? String(error),
         }),
         tone: 'error',
       });

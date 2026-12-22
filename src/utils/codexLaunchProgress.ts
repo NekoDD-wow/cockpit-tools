@@ -1,4 +1,5 @@
 import { codexCountryErrorKey } from './codexProxyCountry';
+import { isEditableProxyLaunchError, proxyLaunchErrorKey } from './proxyLaunchError';
 import type { CodexSwitchAuthFailure } from './codexSwitchAuthFailure';
 import { CODEX_API_SERVICE_BIND_ID, type InstanceProfile } from '../types/instance';
 import type { PendingCodexSwitch } from '../services/codexInstanceService';
@@ -56,10 +57,11 @@ export function codexLaunchErrorKey(error: unknown): string | null {
   if (Object.prototype.hasOwnProperty.call(clientProxyErrors, code)) {
     return `codex.proxy.${clientProxyErrors[code]}`;
   }
-  return null;
+  return proxyLaunchErrorKey(code);
 }
 
 export function codexLaunchCanEditProxy(error: unknown): boolean {
+  if (isEditableProxyLaunchError(error)) return true;
   const key = codexLaunchErrorKey(error);
   return Boolean(key && (
     key.startsWith('codex.proxy.country.')

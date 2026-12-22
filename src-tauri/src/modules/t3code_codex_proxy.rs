@@ -65,7 +65,7 @@ pub(super) async fn overrides(account_id: &str) -> Result<Option<Vec<(String, St
     if account_id.is_empty() {
         return Ok(None);
     }
-    let proxy = codex_instance::resolve_egress_proxy_for_bind_account(Some(account_id)).await?;
+    let proxy = codex_instance::resolve_egress_proxy_for_bind_account_for_sync(Some(account_id)).await?;
     managed_overrides(&proxy)
 }
 

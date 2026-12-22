@@ -3004,7 +3004,7 @@ pub async fn switch_account_dual_no_restart(
         }
     };
 
-    let launch_proxy = modules::antigravity_proxy::launch_proxy(&account.id).await?;
+    let launch_proxy = modules::antigravity_proxy::launch_proxy_verified(&account.id).await?;
     let was_started =
         match ensure_antigravity_running_for_no_restart_switch(&launch_proxy)
         {
@@ -3236,7 +3236,11 @@ async fn perform_ide_switch_inner(
     }
     // Prepare the account route before initialization can launch a client, or any
     // credentials are injected. Never block_on an async engine from this worker.
-    let launch_proxy = modules::antigravity_proxy::launch_proxy(account_id).await?;
+    let launch_proxy = if launch || dual_no_restart {
+        modules::antigravity_proxy::launch_proxy_verified(account_id).await?
+    } else {
+        modules::antigravity_proxy::launch_proxy(account_id).await?
+    };
     let reload = dual_no_restart || (launch && prefer_service_reload(account_id).await?);
     let account = prepare_antigravity_switch(account_id).await?;
     ag_diag::blocking(move || {

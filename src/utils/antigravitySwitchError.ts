@@ -1,4 +1,5 @@
 import { agyRenewalDetail } from './antigravityCliError';
+import { formatProxyLaunchError } from './proxyLaunchError';
 import type { TFunction } from 'i18next';
 
 export class AntigravityPostSwitchLaunchError extends Error {}
@@ -28,7 +29,10 @@ export function formatAntigravitySwitchError(t: TFunction, error: unknown): stri
   if (raw === 'ANTIGRAVITY_PROXY_RESTART_REQUIRED') return t('antigravity.proxy.restartHint');
   if (raw === 'ANTIGRAVITY_PROXY_LEGACY_MIGRATE') return t('antigravity.proxy.legacyMigrate');
   if (raw === 'ANTIGRAVITY_PROXY_ENTRY_UNAVAILABLE') return t('antigravity.proxy.entryUnavailable');
-  if (/^ANTIGRAVITY_PROXY_(STORAGE|ACCOUNT_MISSING|TIMEOUT|BUSY|STALE|CLIENT_FAILED)$/.test(raw)) return t('codex.proxy.unified.errorFailed');
+  if (raw === 'ANTIGRAVITY_PROXY_STALE') return t('codexProxy.errorNodeStale');
+  if (/^ANTIGRAVITY_PROXY_(STORAGE|ACCOUNT_MISSING|TIMEOUT|BUSY|CLIENT_FAILED)$/.test(raw)) return t('codex.proxy.unified.errorFailed');
+  const proxyLaunchError = formatProxyLaunchError(t, raw);
+  if (proxyLaunchError) return proxyLaunchError;
   if (raw === 'ANTIGRAVITY_SWITCH_BUSY') return t('messages.antigravitySwitchBusy');
   if (raw === 'ANTIGRAVITY_RENEWAL_FAILED' || raw.includes('[transient_transport]')) return t('messages.antigravityRenewalFailed');
   if (raw === 'ANTIGRAVITY_SWITCH_PREPARATION_TIMEOUT') return t('messages.antigravitySwitchPrepareTimeout');

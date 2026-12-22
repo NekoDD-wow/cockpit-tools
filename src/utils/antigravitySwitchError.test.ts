@@ -12,6 +12,15 @@ test('desktop switch errors use localized keys while path recovery remains intac
   assert.equal(formatAntigravitySwitchError(t, 'error_code=invalid_grant: ANTIGRAVITY_UNIFIED_LOGIN_UNAVAILABLE'), 'localized:messages.antigravityUnifiedLoginUnavailable');
   assert.equal(formatAntigravitySwitchError(t, 'ANTIGRAVITY_SWITCH_PREPARATION_TIMEOUT'), 'localized:messages.antigravitySwitchPrepareTimeout');
   assert.equal(formatAntigravitySwitchError(t, 'ANTIGRAVITY_PROXY_RESTART_REQUIRED'), 'localized:antigravity.proxy.restartHint');
+  assert.equal(formatAntigravitySwitchError(t, 'ANTIGRAVITY_PROXY_STALE'), 'localized:codexProxy.errorNodeStale');
+  assert.equal(formatAntigravitySwitchError(t, 'PROXY_NODE_STALE'), 'localized:codexProxy.errorNodeStale');
+  assert.equal(formatAntigravitySwitchError(t, 'UNIFIED_PROXY_STALE'), 'localized:codexProxy.errorUnifiedStale');
+  assert.equal(formatAntigravitySwitchError(t, 'PROXY_NODE_UNREACHABLE'), 'localized:codexProxy.errorNodeUnreachable');
+  assert.equal(formatAntigravitySwitchError(t, 'PROXY_PROBE_TIMEOUT'), 'localized:codexProxy.errorLaunchTimeout');
+  assert.equal(formatAntigravitySwitchError(t, 'PROXY_ENGINE_START_FAILED'), 'localized:codex.proxy.engine.startFailed');
+  assert.equal(formatAntigravitySwitchError(t, 'PROXY_ENGINE_STOPPED'), 'localized:codexProxy.errorEngineStartFailed');
+  assert.equal(formatAntigravitySwitchError(t, 'PROXY_DNS_FAILED'), 'localized:codex.proxy.catalog.errorDns');
+  assert.equal(formatAntigravitySwitchError(t, 'PROXY_CONNECTION_REFUSED'), 'localized:codex.proxy.catalog.errorRefused');
   assert.equal(formatAntigravitySwitchError(t, 'ANTIGRAVITY_PROXY_STORAGE'), 'localized:codex.proxy.unified.errorFailed');
   assert.equal(formatAntigravitySwitchError(t, 'ANTIGRAVITY_PROXY_ENTRY_UNAVAILABLE'), 'localized:antigravity.proxy.entryUnavailable');
   assert.equal(formatAntigravitySwitchError(t, 'ANTIGRAVITY_PROXY_CLIENT_FAILED'), 'localized:codex.proxy.unified.errorFailed');

@@ -157,7 +157,7 @@ pub(super) async fn prepare(
     let overrides = if driver == DRIVER_CODEX {
         super::codex_proxy::overrides(account_id).await?
     } else if driver == extensions::PLATFORM_QODER {
-        platform_account_proxy::launch_url(driver, Some(account_id))
+        platform_account_proxy::url(driver, account_id)
             .await?
             .as_deref()
             .map(loopback_proxy_overrides)

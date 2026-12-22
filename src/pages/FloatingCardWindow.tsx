@@ -17,6 +17,7 @@ import { dismissBootSplash } from '../utils/bootSplash';
 import { useCodexQuotaSync } from '../hooks/useCodexQuotaSync';
 import { isCodexLaunchCancelled } from '../utils/codexLaunchCancellation';
 import { formatAntigravitySwitchError } from '../utils/antigravitySwitchError';
+import { formatProxyLaunchError } from '../utils/proxyLaunchError';
 import { scheduleNextAntigravityQuotaReset } from '../utils/antigravityQuotaReset';
 import { useStaticCountdownNow } from '../hooks/useStaticCountdownNow';
 import {
@@ -1662,9 +1663,11 @@ export function FloatingCardWindow() {
             })
           : selectedPlatform === 'antigravity' || selectedPlatform === 'antigravity_ide'
             ? formatAntigravitySwitchError(t, rawError)
-            : selectedPlatform === 'qoder' || selectedPlatform === 'qoder_cn'
-              ? formatQoderError(rawError, selectedPlatform === 'qoder_cn' ? 'cn' : 'global')
-              : rawError;
+            : formatProxyLaunchError(t, rawError) ?? (
+                selectedPlatform === 'qoder' || selectedPlatform === 'qoder_cn'
+                  ? formatQoderError(rawError, selectedPlatform === 'qoder_cn' ? 'cn' : 'global')
+                  : rawError
+              );
       setErrorText(
         t('floatingCard.errors.switchFailed', {
           error: displayError,

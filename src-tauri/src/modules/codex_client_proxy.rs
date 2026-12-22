@@ -234,6 +234,7 @@ async fn bound_snapshot(target: &str) -> Result<String, String> {
     if !codex_account_proxy::eligible(&account) {
         return Err("CLIENT_PROXY_BOUND_OAUTH_MISSING".into());
     }
+    super::codex_proxy_launch_check::validate_codex_account_binding_fresh(&account).await?;
     codex_account_proxy::configured_url(&account)?
         .map(|v| v.into_owned())
         .ok_or_else(|| "CLIENT_PROXY_BOUND_PROXY_MISSING".into())
@@ -455,23 +456,37 @@ async fn load_proxy_route(target: &str) -> Result<CodexAccount, String> {
     Ok(account)
 }
 pub async fn resolve(target: &str) -> Result<super::process::CodexLaunchProxy, String> {
+    resolve_inner(target, true).await
+}
+
+pub(crate) async fn resolve_for_sync(
+    target: &str,
+) -> Result<super::process::CodexLaunchProxy, String> {
+    resolve_inner(target, false).await
+}
+
+async fn resolve_inner(
+    target: &str,
+    verify_reachable: bool,
+) -> Result<super::process::CodexLaunchProxy, String> {
     use super::process::CodexLaunchProxy;
     let target = normalize_target(target)?;
     target_account(&target).await?;
     match setting(&target).await?.mode {
         Mode::Inherit => {
+            super::codex_proxy_launch_check::validate_unified_proxy_fresh().await?;
             let account = load_route(&target).await?;
             super::codex_proxy_runtime::ensure_account_proxy_state(&account).await?;
             if codex_account_proxy::configured_url(&account)?.is_none() {
                 return Ok(CodexLaunchProxy::Inherit);
             }
-            resolve_prepared_route(&target, &account).await
+            resolve_prepared_route(&target, &account, verify_reachable).await
         }
         Mode::Direct => Ok(CodexLaunchProxy::Direct),
         Mode::ClientDefaults => Ok(CodexLaunchProxy::ClientDefaults),
         Mode::BoundOauth | Mode::Independent => {
             let account = load_route(&target).await?;
-            resolve_prepared_route(&target, &account).await
+            resolve_prepared_route(&target, &account, verify_reachable).await
         }
     }
 }
@@ -479,6 +494,7 @@ pub async fn resolve(target: &str) -> Result<super::process::CodexLaunchProxy, S
 async fn resolve_prepared_route(
     target: &str,
     account: &CodexAccount,
+    verify_reachable: bool,
 ) -> Result<super::process::CodexLaunchProxy, String> {
     let value = codex_account_proxy::configured_url(account)?.ok_or("CLIENT_PROXY_STALE")?;
     super::codex_proxy_engine_preflight::for_url(
@@ -487,9 +503,15 @@ async fn resolve_prepared_route(
     )
     .await?;
     let id = route_id(target);
-    super::codex_proxy_runtime::desktop_target(&id)
-        .await?
-        .ok_or("CLIENT_PROXY_STALE")?;
+    if verify_reachable {
+        super::codex_proxy_runtime::ensure_launch_target_verified(&id)
+            .await?
+            .ok_or("CLIENT_PROXY_STALE")?;
+    } else {
+        super::codex_proxy_runtime::desktop_target(&id)
+            .await?
+            .ok_or("CLIENT_PROXY_STALE")?;
+    }
     let port = super::codex_proxy_desktop_router::ensure(&id)
         .await?
         .ok_or("CLIENT_PROXY_STALE")?;

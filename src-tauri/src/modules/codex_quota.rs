@@ -148,10 +148,14 @@ pub(crate) fn is_local_proxy_error(message: &str) -> bool {
                 | "PROXY_RESOURCE_SELECTION_REQUIRED"
                 | "PROXY_BINDING_CHANGED"
                 | "PROXY_ACCOUNT_UNSUPPORTED"
+                | "PROXY_NODE_STALE"
+                | "PROXY_NODE_UNREACHABLE"
+                | "PROXY_ACCOUNT_STALE"
                 | "UNIFIED_PROXY_LOADING"
                 | "UNIFIED_PROXY_TIMEOUT"
                 | "UNIFIED_PROXY_STORAGE"
                 | "UNIFIED_PROXY_INVALID"
+                | "UNIFIED_PROXY_STALE"
         )
 }
 

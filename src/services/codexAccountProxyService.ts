@@ -104,6 +104,11 @@ export function proxyErrorKey(error: unknown, fallback: 'saveFailed' | 'probeFai
   if (code === 'UNIFIED_PROXY_STORAGE' || code === 'UNIFIED_PROXY_LOADING') return 'codex.proxy.unified.errorRead';
   if (code === 'UNIFIED_PROXY_TIMEOUT') return 'codex.proxy.unified.errorTimeout';
   if (code === 'CATALOG_STORAGE') return 'codexProxy.errorStorage';
+  if (code === 'PROXY_NODE_STALE' || code === 'PROXY_ACCOUNT_STALE' || code === 'ANTIGRAVITY_PROXY_STALE' || code === 'PROXY_NOT_FOUND') {
+    return 'codexProxy.errorNodeStale';
+  }
+  if (code === 'UNIFIED_PROXY_STALE') return 'codexProxy.errorUnifiedStale';
+  if (code === 'PROXY_NODE_UNREACHABLE') return 'codexProxy.errorNodeUnreachable';
   if (code === 'PROXY_FAKE_IP_BLOCKED') return 'codexProxy.errorFakeIpBlocked';
   if (code === 'PROXY_CONNECT_FAILED') return 'codexProxy.errorConnectFailed';
   if (code === 'PROXY_RESOURCE_SELECTION_REQUIRED') return 'codexProxy.errorSelectionRequired';

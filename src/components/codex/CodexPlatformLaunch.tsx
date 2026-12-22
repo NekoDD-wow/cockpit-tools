@@ -9,6 +9,7 @@ import { useCodexAccountStore } from '../../stores/useCodexAccountStore';
 import { acpSource, type AcpCodexPlatform } from '../../services/acpCodexService';
 import { CodexLaunchPreviewModal } from './CodexLaunchPreviewModal';
 import { ModalErrorMessage } from '../ModalErrorMessage';
+import { formatProxyLaunchError } from '../../utils/proxyLaunchError';
 import '../ClientLaunchDialog.css';
 
 interface Props {
@@ -47,7 +48,7 @@ export function CodexPlatformLaunch({ platform, accountId, accountLabel, badge, 
   const launch = async () => {
     setBusy(true);
     try { await onLaunchOriginal?.(); onClose(); }
-    catch (reason) { setError(String(reason)); }
+    catch (reason) { setError(formatProxyLaunchError(t, reason) ?? String(reason)); }
     finally { setBusy(false); }
   };
   return createPortal(<div className="modal-overlay">

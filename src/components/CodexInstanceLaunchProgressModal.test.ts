@@ -429,3 +429,21 @@ test('new turns confirm only unresolved rows of the current launch without claim
   observe('current', ['B']);
   assert.equal(h.state(), null);
 });
+
+test('invalid or unreachable proxy node errors localize and expose Edit Proxy in launch modal', () => {
+  for (const [code, expectedKey] of [
+    ['PROXY_NODE_STALE', 'codexProxy.errorNodeStale'],
+    ['UNIFIED_PROXY_STALE', 'codexProxy.errorUnifiedStale'],
+    ['PROXY_NODE_UNREACHABLE', 'codexProxy.errorNodeUnreachable'],
+    ['PROXY_PROBE_TIMEOUT', 'codexProxy.errorLaunchTimeout'],
+    ['PROXY_DNS_FAILED', 'codex.proxy.catalog.errorDns'],
+  ]) {
+    const h = harness();
+    h.send({ type: 'start', accountId: 'a' });
+    h.send({ step: 'checkInstance', stepStatus: 'running' });
+    h.send({ type: 'error', error: code });
+    assert.equal(h.state().status, 'error');
+    assert.equal(h.state().error, expectedKey);
+    assert.equal(h.state().canEditProxy, true);
+  }
+});

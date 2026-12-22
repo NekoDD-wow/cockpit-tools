@@ -208,7 +208,7 @@ pub async fn start_instance(instance_id: String) -> Result<InstanceProfileView, 
         let default_settings = modules::instance::load_default_settings()?;
         let default_bind_account_id = resolve_default_account_id(&default_settings);
         let launch_proxy = match default_bind_account_id.as_deref() {
-            Some(id) => modules::antigravity_proxy::launch_proxy(id).await?,
+            Some(id) => modules::antigravity_proxy::launch_proxy_verified(id).await?,
             None => modules::antigravity_proxy::LaunchProxy::Follow,
         };
         let prepared = match default_bind_account_id.as_deref() {
@@ -268,7 +268,7 @@ pub async fn start_instance(instance_id: String) -> Result<InstanceProfileView, 
         .find(|item| item.id == instance_id)
         .ok_or("实例不存在")?;
     let launch_proxy = match instance.bind_account_id.as_deref() {
-        Some(id) => modules::antigravity_proxy::launch_proxy(id).await?,
+        Some(id) => modules::antigravity_proxy::launch_proxy_verified(id).await?,
         None => modules::antigravity_proxy::LaunchProxy::Follow,
     };
     let prepared = match instance.bind_account_id.as_deref() {

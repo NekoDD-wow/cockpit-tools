@@ -739,6 +739,7 @@ pub async fn has_managed_binding(account_id: &str) -> Result<bool, String> {
 /// Resolve the Cockpit-wide unified exit for an account that follows the default policy.
 /// The runtime returns either a credential-free loopback entry or an explicitly direct URL.
 async fn unified_proxy_url(account_id: &str) -> Result<Option<String>, String> {
+    super::codex_proxy_launch_check::validate_unified_proxy_fresh().await?;
     super::codex_proxy_runtime::ensure(&route_id(account_id))
         .await
         .map_err(|err| {
@@ -796,6 +797,41 @@ pub async fn launch_proxy(account_id: &str) -> Result<LaunchProxy, String> {
         .ok_or(STALE)?;
     // HTTP CONNECT is supported by both the Go CLI and the desktop's proxy environment.
     Ok(LaunchProxy::Entry(port))
+}
+
+/// Resolve the launch proxy AND verify live upstream reachability before starting a client
+/// (respecting Antigravity's offline switch mode).
+pub async fn launch_proxy_verified(account_id: &str) -> Result<LaunchProxy, String> {
+    let proxy = launch_proxy(account_id).await?;
+    if super::config::antigravity_offline_switch_mode() {
+        return Ok(proxy);
+    }
+    let id = route_id(account_id);
+    match &proxy {
+        LaunchProxy::Follow | LaunchProxy::Direct => {}
+        LaunchProxy::Entry(_) => {
+            super::codex_proxy_runtime::ensure_launch_target_verified(&id)
+                .await?
+                .ok_or(STALE)?;
+        }
+        LaunchProxy::Legacy(url) => {
+            // Unified proxy resolves through runtime desktop_target; legacy direct URLs probe directly.
+            if super::codex_proxy_runtime::ensure_launch_target_verified(&id)
+                .await?
+                .is_none()
+            {
+                let sig = super::codex_proxy_runtime::signature(url);
+                super::codex_proxy_launch_check::verify_launch_target_reachable(
+                    &id,
+                    &sig,
+                    url,
+                    None,
+                )
+                .await?;
+            }
+        }
+    }
+    Ok(proxy)
 }
 
 /// How host-side requests leave for one account, after the binding has been validated.

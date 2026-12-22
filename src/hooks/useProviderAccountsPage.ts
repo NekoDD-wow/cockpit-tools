@@ -1,5 +1,6 @@
 import { guideAdded, guideUsed } from '../components/account-guide/model';
 import { readMissingLaunchPathApp } from '../utils/appLaunchPath';
+import { formatProxyLaunchError } from '../utils/proxyLaunchError';
 import { containsWithScrollbar } from '../utils/scrollbarContainment';
 import { useDurableUiBooleanSetting } from './useDurableUiSetting';
 import type { FlowNoticeSettingKey } from '../utils/durableUiSettings';
@@ -1260,7 +1261,7 @@ export function useProviderAccountsPage<TAccount extends ProviderAccountBase>(
         }
         setMessage({
           text: t('messages.switchFailed', {
-            error: String(e) || t('common.failed', 'Failed'),
+            error: formatProxyLaunchError(t, e) ?? (String(e) || t('common.failed', 'Failed')),
           }),
           tone: 'error',
         });

@@ -644,7 +644,7 @@ pub async fn antigravity_launch_current(runtime_target: Option<String>) -> Resul
         .await
         .map_err(|error| error.to_string())??;
     let egress = match account {
-        Some(account) => modules::antigravity_proxy::launch_proxy(&account.id).await?,
+        Some(account) => modules::antigravity_proxy::launch_proxy_verified(&account.id).await?,
         None => modules::antigravity_proxy::LaunchProxy::Follow,
     };
     tokio::task::spawn_blocking(move || {

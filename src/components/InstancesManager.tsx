@@ -9,6 +9,7 @@ import { useDurableUiSetting } from '../hooks/useDurableUiSetting';
 import { previewDurableUiSetting } from '../utils/durableUiSettings';
 import { isCodexLaunchCancelled } from '../utils/codexLaunchCancellation';
 import { formatAntigravitySwitchError } from '../utils/antigravitySwitchError';
+import { formatProxyLaunchError } from '../utils/proxyLaunchError';
 import {
   useCallback,
   useEffect,
@@ -1854,7 +1855,7 @@ export function InstancesManager<TAccount extends AccountLike>({
         }
         const message = appType === "antigravity" || appType === "antigravity_ide"
           ? formatAntigravitySwitchError(t, e)
-          : String(e);
+          : formatProxyLaunchError(t, e) ?? String(e);
         setMessage({ text: message, tone: "error" });
         return "failed";
       } finally {

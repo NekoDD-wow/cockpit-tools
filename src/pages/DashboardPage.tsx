@@ -1,4 +1,5 @@
 import { AntigravityRecoveryCancelled, withAntigravityRecovery } from '../services/antigravityRecovery';
+import { formatProxyLaunchError } from '../utils/proxyLaunchError';
 import { refreshAccountBatch, refreshCodexCardAccounts } from '../utils/accountRefreshBatch';
 import {
   formatAntigravityOfflineErrorMessage,
@@ -1059,13 +1060,23 @@ export function DashboardPage({
     return refreshCardTargets('grok', idsToRefresh, useGrokAccountStore.getState().refreshSelectedTokens);
   };
 
+  const reportDashboardSwitchError = useCallback((error: unknown) => {
+    console.error('Switch failed:', error);
+    const formatted = formatProxyLaunchError(t, error) ?? String(error).replace(/^Error:\s*/, '');
+    setDashboardActionMessage({
+      text: t('messages.switchFailed', { error: formatted }),
+      tone: 'error',
+    });
+  }, [t]);
+
   const handleSwitchGitHubCopilot = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchGitHubCopilotAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1077,6 +1088,7 @@ export function DashboardPage({
 
   const handleSwitchClaude = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchClaudeAccount(accountId);
@@ -1092,7 +1104,7 @@ export function DashboardPage({
         );
         return;
       }
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1104,11 +1116,12 @@ export function DashboardPage({
 
   const handleSwitchZed = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchZedAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1120,11 +1133,12 @@ export function DashboardPage({
 
   const handleSwitchWindsurf = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchWindsurfAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1136,11 +1150,12 @@ export function DashboardPage({
 
   const handleSwitchKiro = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchKiroAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1152,11 +1167,12 @@ export function DashboardPage({
 
   const handleSwitchCursor = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchCursorAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1173,13 +1189,7 @@ export function DashboardPage({
     try {
       await switchGrokAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
-      setDashboardActionMessage({
-        text: t('messages.switchFailed', {
-          error: String(error).replace(/^Error:\s*/, ''),
-        }),
-        tone: 'error',
-      });
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1366,11 +1376,12 @@ export function DashboardPage({
 
   const handleSwitchCodebuddy = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchCodebuddyAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1382,11 +1393,12 @@ export function DashboardPage({
 
   const handleSwitchCodebuddyCn = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchCodebuddyCnAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1398,11 +1410,12 @@ export function DashboardPage({
 
   const handleSwitchQoder = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchQoderAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1414,11 +1427,12 @@ export function DashboardPage({
 
   const handleSwitchQoderCn = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchQoderCnAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1430,11 +1444,12 @@ export function DashboardPage({
 
   const handleSwitchZcode = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchZcodeAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1446,13 +1461,14 @@ export function DashboardPage({
 
   const handleSwitchTrae = async (accountId: string, platformId: TraePlatformId = 'trae') => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await traeService.injectTraeAccount(accountId, platformId);
       await useTraeAccountStore.getState().fetchAccounts();
       await refreshTraeCurrentIdsByPlatform();
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1464,12 +1480,13 @@ export function DashboardPage({
 
   const handleSwitchWorkbuddy = async (accountId: string, international = false) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       const switchAccount = international ? useWorkbuddyAiAccountStore.getState().switchAccount : switchWorkbuddyAccount;
       await switchAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -1481,11 +1498,12 @@ export function DashboardPage({
 
   const handleSwitchMinimaxCode = async (accountId: string) => {
     if (switching.has(accountId)) return;
+    setDashboardActionMessage(null);
     setSwitching((prev) => new Set(prev).add(accountId));
     try {
       await switchMinimaxCodeAccount(accountId);
     } catch (error) {
-      console.error('Switch failed:', error);
+      reportDashboardSwitchError(error);
     } finally {
       setSwitching((prev) => {
         const next = new Set(prev);
@@ -2282,7 +2300,7 @@ export function DashboardPage({
           <div className="account-mini-actions icon-only-row">
             <button
               className="mini-icon-btn"
-              onClick={() => switchCodexAccount(account.id)}
+              onClick={() => void switchCodexAccount(account.id).catch(() => {})}
               title={t('dashboard.switch', '切换')}
             >
               <Play size={14} />
@@ -2308,7 +2326,7 @@ export function DashboardPage({
       sublineText: wakeupLabel,
       showMetrics: showBalance,
       onRefresh: showBalance ? () => handleRefreshCodex(account.id) : undefined,
-      onSwitch: () => switchCodexAccount(account.id),
+      onSwitch: () => void switchCodexAccount(account.id).catch(() => {}),
       switchDisabled: !canSwitchCodexFromCard(account),
       isRefreshing: refreshing.has(account.id),
       isSwitching: false,

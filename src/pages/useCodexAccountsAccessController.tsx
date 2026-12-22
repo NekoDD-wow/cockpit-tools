@@ -31,6 +31,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
  } from "../components/codex/CodexLaunchPreviewModal";
 import { isCodexLaunchCancelled } from '../utils/codexLaunchCancellation';
 import { isCodexLaunchUnconfirmed } from '../utils/codexLaunchConfirmation';
+import { formatProxyLaunchError } from '../utils/proxyLaunchError';
 import {
   CODEX_LAUNCH_PREVIEW_API_SERVICE_CARD_KEY,
   persistCodexLaunchPreviewLastInstanceId,
@@ -744,7 +745,10 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
           } catch (error) {
             // The switch already finished. A terminal failure must not replay it.
             if (!isCodexLaunchCancelled(error)) {
-              setMessage({ tone: "error", text: String(error).replace(/^Error:\s*/, "") });
+              setMessage({
+                tone: "error",
+                text: formatProxyLaunchError(t, error) ?? String(error).replace(/^Error:\s*/, ""),
+              });
             }
           }
         };
@@ -1149,7 +1153,9 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
                 preparing: false,
                 executing: false,
                 executeMessage: null,
-                executeError: isCodexLaunchCancelled(error) ? null : String(error).replace(/^Error:\s*/, ""),
+                executeError: isCodexLaunchCancelled(error)
+                  ? null
+                  : formatProxyLaunchError(t, error) ?? String(error).replace(/^Error:\s*/, ""),
               }
             : prev,
         );
@@ -1421,7 +1427,9 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
                 preparing: false,
                 executing: false,
                 executeMessage: null,
-                executeError: isCodexLaunchCancelled(error) ? null : String(error).replace(/^Error:\s*/, ""),
+                executeError: isCodexLaunchCancelled(error)
+                  ? null
+                  : formatProxyLaunchError(t, error) ?? String(error).replace(/^Error:\s*/, ""),
               }
             : prev,
         );
@@ -1475,7 +1483,9 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
             ? {
                 ...prev,
                 executing: false,
-                executeError: isCodexLaunchCancelled(error) ? null : String(error).replace(/^Error:\s*/, ""),
+                executeError: isCodexLaunchCancelled(error)
+                  ? null
+                  : formatProxyLaunchError(t, error) ?? String(error).replace(/^Error:\s*/, ""),
               }
             : prev,
         );
@@ -1519,7 +1529,9 @@ export function useCodexAccountsAccessController(context: CodexAccountsAccessCon
             prev && prev.instanceDraft?.userDataDir === draft.userDataDir
               ? {
                   ...prev,
-                  executeError: isCodexLaunchCancelled(error) ? null : String(error).replace(/^Error:\s*/, ""),
+                  executeError: isCodexLaunchCancelled(error)
+                  ? null
+                  : formatProxyLaunchError(t, error) ?? String(error).replace(/^Error:\s*/, ""),
                 }
               : prev,
           );

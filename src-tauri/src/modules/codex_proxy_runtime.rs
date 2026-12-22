@@ -293,7 +293,7 @@ pub async fn status(account_id: &str) -> Result<RuntimeStatus, String> {
     Ok(with_routing_status(result, &account, Some(value)))
 }
 
-fn signature(value: &str) -> String {
+pub(crate) fn signature(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
@@ -403,6 +403,7 @@ fn slot_in(
 
 pub fn release_deleted_account(account_id: &str) {
     super::codex_proxy_activity::forget(account_id);
+    super::codex_proxy_launch_check::invalidate_route_cache(account_id);
     let shared = RUNTIMES
         .lock()
         .ok()
@@ -635,6 +636,34 @@ pub async fn ensure(account_id: &str) -> Result<Option<String>, String> {
         .map(Some)
 }
 
+/// Resolve, start, and verify live upstream reachability for a route before launching a client.
+pub(crate) async fn ensure_launch_target_verified(
+    account_id: &str,
+) -> Result<Option<(String, Option<Arc<DesktopTunnel>>)>, String> {
+    let target = desktop_target(account_id).await?;
+    let Some((ref proxy_url, ref tunnel)) = target else {
+        return Ok(None);
+    };
+    let sig = load(account_id)
+        .await
+        .ok()
+        .and_then(|account| {
+            codex_account_proxy::configured_url(&account)
+                .ok()
+                .flatten()
+                .map(|value| signature(value.as_ref()))
+        })
+        .unwrap_or_else(|| signature(proxy_url));
+    super::codex_proxy_launch_check::verify_launch_target_reachable(
+        account_id,
+        &sig,
+        proxy_url,
+        tunnel.as_ref(),
+    )
+    .await?;
+    Ok(target)
+}
+
 pub async fn ensure_sidecar(account_id: &str) -> Result<Option<String>, String> {
     ensure(account_id).await
 }
@@ -752,6 +781,7 @@ pub(crate) async fn prepare_client_binding(id: &str, value: Option<&str>) -> Res
 }
 
 pub(crate) async fn publish_client_binding(id: &str, value: Option<&str>, candidate: ClientBindingCandidate) -> Result<(), String> {
+    super::codex_proxy_launch_check::invalidate_route_cache(id);
     let controller = candidate.tunnel.as_ref().map(|tunnel| tunnel.controller());
     let shared = candidate.slot.or(existing_slot(id)?);
     if let Some(shared) = shared {
@@ -1023,6 +1053,7 @@ pub async fn invalidate_changed_bindings() {
             continue;
         }
         let old = if !state.signature.is_empty() && state.signature != desired {
+            super::codex_proxy_launch_check::invalidate_route_cache(&account_id);
             state.signature.clear();
             state.account_start_generation = state.account_start_generation.wrapping_add(1);
             state.account_starting = false;

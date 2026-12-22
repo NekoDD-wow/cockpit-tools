@@ -100,6 +100,7 @@ pub mod chatgpt_plan_service;
 pub mod codex_account_proxy;
 pub mod codex_proxy_dotenv;
 pub mod codex_proxy_env;
+pub mod codex_proxy_launch_check;
 pub mod codex_proxy_launch_guard;
 pub mod codex_proxy_probe;
 pub mod codex_proxy_engine;

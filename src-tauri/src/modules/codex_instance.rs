@@ -77,12 +77,14 @@ pub async fn preflight_egress_proxy_for_bind_account(bind_account_id: Option<&st
         return Ok(());
     }
     let account_id = parse_provider_gateway_bind_account_id(bound).unwrap_or_else(|| bound.to_owned());
+    crate::modules::codex_proxy_launch_check::validate_codex_account_binding_fresh(&account).await?;
     crate::modules::codex_proxy_engine_preflight::for_account(
         &account_id,
         crate::modules::codex_proxy_engine_preflight::Usage::Desktop,
     ).await?;
-    // Prepare the local listener before stopping a working desktop or writing
-    // credentials. This opens no upstream connection and does not test a model.
+    // Start the proxy engine and verify upstream reachability before stopping a
+    // working desktop or writing credentials so invalid nodes fail closed with a clear prompt.
+    crate::modules::codex_proxy_runtime::ensure_launch_target_verified(&account_id).await?;
     crate::modules::codex_proxy_desktop_router::ensure(&account_id).await?;
     Ok(())
 }
@@ -97,22 +99,54 @@ pub async fn preflight_egress_proxy_for_bind_account(bind_account_id: Option<&st
 pub async fn resolve_egress_proxy_for_bind_account(
     bind_account_id: Option<&str>,
 ) -> Result<crate::modules::process::CodexLaunchProxy, String> {
+    resolve_egress_proxy_for_bind_account_inner(bind_account_id, true).await
+}
+
+/// 后台设置同步（如 T3Code）复用同一路由解析与失效校验，但不发起外网连通性探测。
+pub(crate) async fn resolve_egress_proxy_for_bind_account_for_sync(
+    bind_account_id: Option<&str>,
+) -> Result<crate::modules::process::CodexLaunchProxy, String> {
+    resolve_egress_proxy_for_bind_account_inner(bind_account_id, false).await
+}
+
+async fn resolve_egress_proxy_for_bind_account_inner(
+    bind_account_id: Option<&str>,
+    verify_reachable: bool,
+) -> Result<crate::modules::process::CodexLaunchProxy, String> {
     use crate::modules::process::CodexLaunchProxy;
     let Some(bind_account_id) = bind_account_id.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(CodexLaunchProxy::Inherit);
     };
     if is_api_service_bind_account_id(bind_account_id) {
-        return super::codex_client_proxy::resolve(bind_account_id).await;
+        return if verify_reachable {
+            super::codex_client_proxy::resolve(bind_account_id).await
+        } else {
+            super::codex_client_proxy::resolve_for_sync(bind_account_id).await
+        };
     }
     let account_id =
         parse_provider_gateway_bind_account_id(bind_account_id).unwrap_or_else(|| bind_account_id.to_string());
     let account = crate::modules::codex_proxy_runtime::load(&account_id).await?;
-    if account.is_api_key_auth() { return super::codex_client_proxy::resolve(&account_id).await; }
+    if account.is_api_key_auth() {
+        return if verify_reachable {
+            super::codex_client_proxy::resolve(&account_id).await
+        } else {
+            super::codex_client_proxy::resolve_for_sync(&account_id).await
+        };
+    }
     if crate::modules::codex_account_proxy::eligible(&account) && account.egress_proxy_client_defaults {
         return Ok(CodexLaunchProxy::ClientDefaults);
     }
     if crate::modules::codex_account_proxy::eligible(&account) && account.egress_proxy_disabled {
         return Ok(CodexLaunchProxy::Direct);
+    }
+    crate::modules::codex_proxy_launch_check::validate_codex_account_binding_fresh(&account).await?;
+    if verify_reachable {
+        crate::modules::codex_proxy_engine_preflight::for_account(
+            &account_id,
+            crate::modules::codex_proxy_engine_preflight::Usage::Desktop,
+        ).await?;
+        crate::modules::codex_proxy_runtime::ensure_launch_target_verified(&account_id).await?;
     }
     Ok(match crate::modules::codex_proxy_desktop_router::ensure(&account_id).await? {
         Some(port) => CodexLaunchProxy::Managed(port),

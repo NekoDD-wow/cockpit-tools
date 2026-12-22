@@ -79,7 +79,7 @@ pub(crate) async fn initialize_antigravity_ide(instance_id: String) -> Result<()
     .await
     .map_err(|error| error.to_string())??;
     let launch_proxy = match profile.bind_account_id.as_deref() {
-        Some(id) => crate::modules::antigravity_proxy::launch_proxy(id).await?,
+        Some(id) => crate::modules::antigravity_proxy::launch_proxy_verified(id).await?,
         None => crate::modules::antigravity_proxy::LaunchProxy::Follow,
     };
     tokio::task::spawn_blocking(move || {

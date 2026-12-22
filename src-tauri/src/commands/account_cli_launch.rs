@@ -46,7 +46,7 @@ async fn switch_antigravity_cli_inner(
     let account = modules::account::prepare_antigravity_switch(&account_id).await?;
     // Resolve the stable account entry before credentials or terminal state change.
     let launch_proxy = if launch {
-        modules::antigravity_proxy::launch_proxy(&account.id).await?
+        modules::antigravity_proxy::launch_proxy_verified(&account.id).await?
     } else {
         modules::antigravity_proxy::LaunchProxy::Follow
     };
@@ -100,7 +100,7 @@ pub(crate) async fn launch_isolated_antigravity_cli(
         return Err("ANTIGRAVITY_CLI_INCOMPATIBLE".into());
     }
     let account = modules::account::prepare_antigravity_switch(&account_id).await?;
-    let proxy = modules::antigravity_proxy::launch_proxy(&account.id).await?;
+    let proxy = modules::antigravity_proxy::launch_proxy_verified(&account.id).await?;
     tokio::task::spawn_blocking(move || {
         let dir = resolve_directory(working_dir)?;
         let data = modules::account::get_data_dir()?;
@@ -171,7 +171,7 @@ pub(crate) async fn launch_antigravity_cli(
         .await
         .map_err(|error| error.to_string())??;
     let launch_proxy = match account {
-        Some(account) => modules::antigravity_proxy::launch_proxy(&account.id).await?,
+        Some(account) => modules::antigravity_proxy::launch_proxy_verified(&account.id).await?,
         None => modules::antigravity_proxy::LaunchProxy::Follow,
     };
     let (terminal, plan) =
@@ -227,7 +227,7 @@ pub(crate) async fn antigravity_cli_launch_command(
             .map(|account| account.id),
     };
     let launch_proxy = match target_account_id {
-        Some(id) => modules::antigravity_proxy::launch_proxy(&id).await?,
+        Some(id) => modules::antigravity_proxy::launch_proxy_verified(&id).await?,
         None => modules::antigravity_proxy::LaunchProxy::Follow,
     };
     check_terminal_proxy(&launch_proxy)?;

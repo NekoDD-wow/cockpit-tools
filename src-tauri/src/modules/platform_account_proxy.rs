@@ -272,6 +272,22 @@ pub(crate) async fn url(platform: &str, id: &str) -> Result<Option<String>, Stri
     runtime::ensure(&route_id).await
 }
 
+async fn url_verified(platform: &str, id: &str) -> Result<Option<String>, String> {
+    if !PLATFORMS.contains(&platform) {
+        return Ok(None);
+    }
+    let route_id = format!("{PREFIX}{}", target(platform, id)?);
+    if runtime::ensure_launch_target_verified(&route_id)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    super::codex_proxy_desktop_router::ensure_account_entry(&route_id)
+        .await
+        .map(Some)
+}
+
 tokio::task_local! {
     static ACCOUNT_PROXY: reqwest::Proxy;
     static CLIENT_PROXY_URL: String;
@@ -354,7 +370,7 @@ pub(crate) async fn launch<T>(
 
 pub(crate) async fn launch_url(platform: &str, id: Option<&str>) -> Result<Option<String>, String> {
     match id {
-        Some(id) => url(platform, id).await,
+        Some(id) => url_verified(platform, id).await,
         None => Ok(None),
     }
 }

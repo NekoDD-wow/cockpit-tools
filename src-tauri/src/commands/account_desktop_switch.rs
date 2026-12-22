@@ -54,7 +54,11 @@ async fn perform_desktop_switch_inner(
     let reload = launch_on_switch && modules::account::prefer_service_reload(&account_id).await?;
     let account = modules::account::prepare_antigravity_switch(&account_id).await?;
     // Fail before closing a working client or injecting credentials if its route is unavailable.
-    let launch_proxy = modules::antigravity_proxy::launch_proxy(&account.id).await?;
+    let launch_proxy = if launch_on_switch {
+        modules::antigravity_proxy::launch_proxy_verified(&account.id).await?
+    } else {
+        modules::antigravity_proxy::launch_proxy(&account.id).await?
+    };
 
     // Version probes, process control, credential access and disk writes must not
     // occupy a Tokio runtime thread. The blocking worker owns the single-flight

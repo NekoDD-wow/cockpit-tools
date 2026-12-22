@@ -4,6 +4,9 @@ import { formatAcpCodexError } from "../../services/acpCodexService";
 import { useCodexPlatformLaunch } from "./useCodexPlatformLaunch";
 import { resolveCodexAccountDisplayName } from "../../utils/codexAccountDisplayName";
 import { isCodexLaunchCancelled } from '../../utils/codexLaunchCancellation';
+import { codexLaunchErrorKey } from '../../utils/codexLaunchProgress';
+import { codexCountryErrorValues } from '../../utils/codexProxyCountry';
+import { formatProxyLaunchError } from '../../utils/proxyLaunchError';
 import {
   ArrowRight,
   BarChart3,
@@ -1052,7 +1055,15 @@ export function CodexLaunchPreviewModal({
       } catch (executeError) {
         if (isCodexLaunchCancelled(executeError)) return;
         const message = String(executeError).replace(/^Error:\s*/, "");
-        setError(message.startsWith("codex.localAccess.") ? t(message) : message);
+        const launchKey = codexLaunchErrorKey(executeError);
+        const proxyMessage = formatProxyLaunchError(t, executeError);
+        setError(
+          message.startsWith("codex.localAccess.")
+            ? t(message)
+            : launchKey
+              ? t(launchKey, codexCountryErrorValues(executeError))
+              : proxyMessage ?? message,
+        );
       } finally {
         // 启动事务超时或长期不返回时，按钮不能永久停在“加载中”状态。
         setExecuting(null);

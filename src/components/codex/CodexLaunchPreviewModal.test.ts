@@ -4,6 +4,9 @@ import test from 'node:test';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { isStandardCodexOAuthAccount } from '../../types/codex';
+import { codexLaunchErrorKey } from '../../utils/codexLaunchProgress.ts';
+import { codexCountryErrorValues } from '../../utils/codexProxyCountry';
+import { formatProxyLaunchError } from '../../utils/proxyLaunchError.ts';
 import * as binding from '../../utils/codexLaunchPreviewRoutingBinding';
 import * as routing from '../../utils/codexModelRoutingValue';
 import type { saveCodexInstanceConfiguration, updateInstance } from '../../services/codexInstanceService';
@@ -83,6 +86,7 @@ function preview(target: 'oauth' | 'apikey' | 'apiService', edited = false, inst
       throw Error('failed');
     },
     isCodexLaunchCancelled: () => false, onInstanceChange: (id: string) => events.push(id),
+    codexLaunchErrorKey, codexCountryErrorValues, formatProxyLaunchError,
     setError: (message: string) => { if (message) events.push(message); },
     CODEX_LAUNCH_PREVIEW_CONFIG_TIMEOUT: 'timeout', getCodexExperimentalModelErrorMessage: String,
   };

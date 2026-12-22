@@ -212,16 +212,21 @@ fn switch_auth_reason_code(reason: &str) -> &'static str {
 /// 只有账号已经被 Token Authority 明确标记为需要重新授权时才包装错误；
 /// 其它启动、落盘或网络地区错误仍保持原错误，避免误导用户重新登录。
 pub(crate) fn format_account_switch_error(account_id: &str, error: String) -> String {
-    // An engine prerequisite is independent of a previously recorded reauth state.
+    // Proxy, engine prerequisite, and lifecycle errors are independent of a previously recorded reauth state.
     if super::codex_proxy_engine_preflight::is_prerequisite_error(&error)
-        || error.starts_with("PROXY_COUNTRY_")
-        || error.starts_with("PROXY_ENV_")
+        || error.starts_with("PROXY_")
+        || error.starts_with("UNIFIED_PROXY_")
         || error.starts_with("CLIENT_PROXY_")
         || error == "APP_PATH_NOT_FOUND:codex"
         || error.starts_with("CODEX_START_CONFIRMATION_UNCERTAIN:")
-        || matches!(error.as_str(), "CODEX_SWITCH_BINDING_FAILED" | "CODEX_PROCESS_SCAN_FAILED"
-            | "PROXY_ENTRY_PORT_UNAVAILABLE" | "PROXY_RUNTIME_NOT_READY" | "PROXY_LAUNCH_STOP_FAILED"
-            | "PROXY_RESOURCE_INVALID" | "PROXY_RESOURCE_SELECTION_REQUIRED" | "PROXY_INVALID_URL")
+        || matches!(
+            error.as_str(),
+            "CODEX_SWITCH_BINDING_FAILED"
+                | "CODEX_PROCESS_SCAN_FAILED"
+                | "CATALOG_NOT_FOUND"
+                | "CATALOG_CHANGED"
+                | "CATALOG_STORAGE"
+        )
     {
         return error;
     }
