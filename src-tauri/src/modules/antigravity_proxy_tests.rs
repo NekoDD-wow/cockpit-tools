@@ -786,3 +786,64 @@ async fn host_requests_follow_the_resolved_exit_and_fail_closed_when_stale() {
     assert!(!target_req.contains("fixture-access"));
     let _ = tokio::join!(upstream_task, target_task);
 }
+
+#[tokio::test]
+async fn launch_proxy_verified_runs_reachability_check_even_in_offline_switch_mode() {
+    let fixture = Fixture::new();
+    // Ensure offline switch mode is explicitly enabled (the fork default) during this test.
+    assert!(
+        super::super::config::antigravity_offline_switch_mode(),
+        "test expects antigravity_offline_switch_mode to be enabled"
+    );
+
+    // Follow & Direct must skip reachability verification cleanly.
+    let follow_account = fixture.account("offline-follow");
+    let follow_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = follow_called.clone();
+    let follow = launch_proxy_verified_with(&follow_account.id, move |_, _| async move {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    })
+    .await
+    .unwrap();
+    assert_eq!(follow, LaunchProxy::Follow);
+    assert!(!follow_called.load(std::sync::atomic::Ordering::SeqCst));
+
+    // Bound direct proxy (`LaunchProxy::Entry`) MUST invoke reachability verification and fail closed on timeout.
+    let entry_account = fixture.account("offline-entry");
+    bind_direct(
+        entry_account.id.clone(),
+        "http://127.0.0.1:18081".into(),
+        false,
+    )
+    .await
+    .unwrap();
+    let seen_route = std::sync::Arc::new(Mutex::new(None::<String>));
+    let seen_clone = seen_route.clone();
+    let err = launch_proxy_verified_with(&entry_account.id, move |id, proxy| async move {
+        assert!(matches!(proxy, LaunchProxy::Entry(_)));
+        *seen_clone.lock().unwrap() = Some(id);
+        Err("PROXY_PROBE_TIMEOUT".to_string())
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(err, "PROXY_PROBE_TIMEOUT");
+    assert_eq!(
+        seen_route.lock().unwrap().as_deref(),
+        Some(route_id(&entry_account.id).as_str())
+    );
+
+    // Legacy URL (`LaunchProxy::Legacy`) MUST also invoke reachability verification in offline switch mode.
+    let mut legacy_account = fixture.account("offline-legacy");
+    legacy_account.egress_proxy_url = Some("http://127.0.0.1:18082".into());
+    account::save_account(&legacy_account).unwrap();
+    let expected_legacy_route = route_id(&legacy_account.id);
+    let legacy_err = launch_proxy_verified_with(&legacy_account.id, move |id, proxy| async move {
+        assert_eq!(id, expected_legacy_route);
+        assert!(matches!(proxy, LaunchProxy::Legacy(_)));
+        Err("PROXY_NODE_UNREACHABLE".to_string())
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(legacy_err, "PROXY_NODE_UNREACHABLE");
+}

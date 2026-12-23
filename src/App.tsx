@@ -35,6 +35,7 @@ import { SideNav } from './components/layout/SideNav';
 import { BootReadyMarker, VisibleBootPage } from './components/BootReadyMarker';
 import { GlobalModal } from './components/GlobalModal';
 import { AntigravityRecoveryDialog } from './components/antigravity/AntigravityRecoveryDialog';
+import { AntigravitySwitchRollbackToast } from './components/antigravity/AntigravitySwitchRollbackToast';
 import { WindowsOperationDialog } from './components/WindowsOperationDialog';
 import { CodexSwitchProgressModal } from './components/CodexSwitchProgressModal';
 import { CodexCliDaemonNotice } from './components/CodexCliDaemonNotice';
@@ -3584,6 +3585,7 @@ function MainApp() {
       <CodexPelicanHost />
       <WindowsOperationDialog />
       <AntigravityRecoveryDialog />
+      <AntigravitySwitchRollbackToast />
 
       {/* 关闭确认对话框 */}
       {closeDialogTrayVisible !== null && (

@@ -59,6 +59,8 @@ pub struct AntigravitySystemCredential {
 pub struct AntigravityCredentialObservation {
     pub refresh_token: String,
     pub verified_email: Option<String>,
+    pub unified: bool,
+    pub scope: Option<String>,
     pub fingerprint: String,
 }
 
@@ -161,9 +163,23 @@ pub(crate) fn token_fingerprint(value: &str) -> String {
     format!("{:x}", Sha256::digest(value.as_bytes()))
 }
 
-pub(crate) fn observation_fingerprint(refresh_token: &str, verified_email: Option<&str>) -> String {
+pub(crate) fn observation_fingerprint(
+    refresh_token: &str,
+    verified_email: Option<&str>,
+    unified: bool,
+) -> String {
     let email = verified_email.map(str::trim).unwrap_or("");
-    token_fingerprint(&format!("{refresh_token}\n{}", email.to_ascii_lowercase()))
+    let channel = if unified { "unified" } else { "legacy" };
+    token_fingerprint(&format!(
+        "{refresh_token}\n{}\n{channel}",
+        email.to_ascii_lowercase()
+    ))
+}
+
+pub(crate) fn normalized_secret_sha256(raw: &str) -> Option<String> {
+    normalize_antigravity_credential_secret(raw)
+        .ok()
+        .map(|normalized| token_fingerprint(&normalized))
 }
 
 fn normalize_non_empty(value: Option<&str>) -> Option<String> {
@@ -466,6 +482,123 @@ fn windows_credential_write_error(error: std::io::Error) -> String {
 
 const LEGACY_USER: &str = "antigravity";
 const UNIFIED_USER: &str = "antigravity-unified";
+
+pub(crate) const UNIFIED_KEYCHAIN_USER: &str = UNIFIED_USER;
+pub(crate) const LEGACY_KEYCHAIN_USER: &str = LEGACY_USER;
+pub(crate) const DESKTOP_UNIFIED_FILE: &str = "jetski-standalone-oauth-token-unified";
+pub(crate) const DESKTOP_UNIFIED_SESSION_FILE: &str = "antigravity-unified-session";
+pub(crate) const DESKTOP_UNIFIED_FILE_FLAG: &str = "jetski-standalone-oauth-token-unified-session";
+pub(crate) const DESKTOP_LEGACY_FILE: &str = DESKTOP_FALLBACK_FILE;
+pub(crate) const CLI_TOKEN_FILE_NAME: &str = CLI_TOKEN_FILE;
+pub(crate) const CLI_UNIFIED_TOKEN_FILE_NAME: &str = CLI_UNIFIED_TOKEN_FILE;
+pub(crate) const CLI_UNIFIED_SESSION_FILE_NAME: &str = CLI_UNIFIED_SESSION_FILE;
+
+pub(crate) fn read_system_secret_raw(user: &str) -> Result<Option<String>, String> {
+    read_system_secret_for(user)
+}
+
+pub(crate) fn write_system_secret_raw_safe(user: &str, raw_secret: &str) -> Result<(), String> {
+    // macOS wraps keychain entries in `go-keyring-base64:`. Avoid double-wrapping when restoring
+    // a raw keychain snapshot captured before a switch.
+    #[cfg(target_os = "macos")]
+    if raw_secret.trim().starts_with("go-keyring-base64:") {
+        return write_system_payload_for(user, &normalize_antigravity_credential_secret(raw_secret)?);
+    }
+    write_system_payload_for(user, raw_secret)
+}
+
+pub(crate) fn desktop_storage_route(dir: &std::path::Path) -> Result<(bool, bool), String> {
+    let route = desktop_storage::resolve(dir)?;
+    Ok((route.file_only, route.unified))
+}
+
+/// Snapshot `agy.onboarding.lastLoginUsername` from `app_storage.json` before a switch.
+/// Returns `Ok(None)` when `app_storage.json` does not exist; `Ok(Some(value))` when it exists.
+pub(crate) fn read_desktop_app_storage_last_login_username(
+    profile_dir: &std::path::Path,
+) -> Result<Option<Option<String>>, String> {
+    let storage_path = profile_dir.join("app_storage.json");
+    match std::fs::symlink_metadata(&storage_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Ok(None);
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("读取 app_storage.json 元数据失败: {err}")),
+    }
+    let content = std::fs::read_to_string(&storage_path)
+        .map_err(|err| format!("读取 app_storage.json 失败: {err}"))?;
+    if content.trim().is_empty() {
+        return Ok(Some(None));
+    }
+    let root = serde_json::from_str::<serde_json::Value>(&content)
+        .map_err(|err| format!("解析 app_storage.json 失败: {err}"))?;
+    let previous = root
+        .get("agy.onboarding.lastLoginUsername")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    Ok(Some(previous))
+}
+
+/// CAS-safe restore of `agy.onboarding.lastLoginUsername` in `app_storage.json`:
+/// only reverts the field when its current value still equals `expected_written_email`,
+/// preserving unrelated keys and any newer external login written by the official client.
+pub(crate) fn restore_desktop_app_storage_last_login_username(
+    profile_dir: &std::path::Path,
+    expected_written_email: &str,
+    previous_username: Option<&str>,
+) -> Result<bool, String> {
+    let storage_path = profile_dir.join("app_storage.json");
+    match std::fs::symlink_metadata(&storage_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Ok(false);
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(format!("读取 app_storage.json 失败: {err}")),
+    }
+    let expected = expected_written_email.trim();
+    let mut restored = false;
+    crate::modules::atomic_write::update_existing_string_atomic(
+        &storage_path,
+        4 * 1024 * 1024,
+        |current| {
+            if current.trim().is_empty() {
+                return Ok(None);
+            }
+            let mut root = match serde_json::from_str::<serde_json::Value>(current)
+                .map_err(|err| format!("解析 app_storage.json 失败: {err}"))?
+            {
+                serde_json::Value::Object(map) => map,
+                _ => return Ok(None),
+            };
+            let current_value = root
+                .get("agy.onboarding.lastLoginUsername")
+                .and_then(serde_json::Value::as_str);
+            if current_value != Some(expected) {
+                return Ok(None);
+            }
+            match previous_username {
+                Some(prev) => {
+                    root.insert(
+                        "agy.onboarding.lastLoginUsername".to_string(),
+                        serde_json::Value::String(prev.to_string()),
+                    );
+                }
+                None => {
+                    root.remove("agy.onboarding.lastLoginUsername");
+                }
+            }
+            restored = true;
+            serde_json::to_string_pretty(&serde_json::Value::Object(root))
+                .map(Some)
+                .map_err(|err| format!("序列化 app_storage.json 失败: {err}"))
+        },
+    )?;
+    Ok(restored)
+}
 
 pub(crate) fn unified_session(gemini_dir: &std::path::Path) -> Result<bool, String> {
     match gemini_dir.join("antigravity-unified-session").metadata() {
@@ -1172,11 +1305,18 @@ pub(crate) fn current_antigravity_credential_updated_at() -> Option<std::time::S
 fn observation_from_credential(
     credential: AntigravitySystemCredential,
 ) -> AntigravityCredentialObservation {
+    let unified = credential.is_unified_oauth();
     let verified_email = credential.verified_email();
-    let fingerprint = observation_fingerprint(&credential.refresh_token, verified_email.as_deref());
+    let fingerprint = observation_fingerprint(
+        &credential.refresh_token,
+        verified_email.as_deref(),
+        unified,
+    );
     AntigravityCredentialObservation {
         refresh_token: credential.refresh_token,
         verified_email,
+        unified,
+        scope: credential.scope,
         fingerprint,
     }
 }
@@ -1197,8 +1337,10 @@ pub(crate) fn read_live_antigravity_credential_source_silent(
     let home = dirs::home_dir().ok_or("无法获取 Home 目录")?;
     let gemini_dir = home.join(".gemini");
     let system_source = |cred: AntigravitySystemCredential| {
+        let unified = cred.is_unified_oauth();
         let verified_email = cred.verified_email();
-        let fingerprint = observation_fingerprint(&cred.refresh_token, verified_email.as_deref());
+        let fingerprint =
+            observation_fingerprint(&cred.refresh_token, verified_email.as_deref(), unified);
         LiveAntigravityCredentialSource::System(cred, fingerprint)
     };
     #[cfg(target_os = "windows")]
@@ -1219,7 +1361,7 @@ pub(crate) fn read_live_antigravity_credential_source_silent(
                 },
                 crate::modules::antigravity_legacy_instance::detected_auth_mode,
             ) {
-                let fingerprint = observation_fingerprint(&refresh_token, None);
+                let fingerprint = observation_fingerprint(&refresh_token, None, false);
                 return Ok(Some(LiveAntigravityCredentialSource::StateDb {
                     refresh_token,
                     fingerprint,
@@ -1262,7 +1404,7 @@ pub(crate) fn read_live_antigravity_credential_source_silent(
                 .as_deref()
                 .and_then(read_state_db_refresh_token_from_path_silent)
             {
-                let fingerprint = observation_fingerprint(&refresh_token, None);
+                let fingerprint = observation_fingerprint(&refresh_token, None, false);
                 return Ok(Some(LiveAntigravityCredentialSource::StateDb {
                     refresh_token,
                     fingerprint,
@@ -1276,7 +1418,7 @@ pub(crate) fn read_live_antigravity_credential_source_silent(
             .as_deref()
             .and_then(read_state_db_refresh_token_from_path_silent)
             .map(|refresh_token| {
-                let fingerprint = observation_fingerprint(&refresh_token, None);
+                let fingerprint = observation_fingerprint(&refresh_token, None, false);
                 LiveAntigravityCredentialSource::StateDb {
                     refresh_token,
                     fingerprint,
@@ -1297,6 +1439,8 @@ pub fn read_live_antigravity_credential_silent(
         } => AntigravityCredentialObservation {
             refresh_token,
             verified_email: None,
+            unified: false,
+            scope: None,
             fingerprint,
         },
     }))
@@ -1412,7 +1556,11 @@ fn windows_credential_stamp(user: &str) -> String {
                 let verified = cred.verified_email();
                 return format!(
                     "parsed:{}",
-                    observation_fingerprint(&cred.refresh_token, verified.as_deref())
+                    observation_fingerprint(
+                        &cred.refresh_token,
+                        verified.as_deref(),
+                        cred.is_unified_oauth()
+                    )
                 );
             }
             format!("raw:{last_written}:{}", token_fingerprint(&secret))
@@ -2177,5 +2325,60 @@ mod instance_credential_tests {
         assert!(cli.join(CLI_TOKEN_FILE).is_file());
         assert!(!cli.join(CLI_UNIFIED_TOKEN_FILE).exists());
         assert!(!cli.join(CLI_UNIFIED_SESSION_FILE).exists());
+    }
+
+    #[test]
+    fn observation_fingerprint_changes_when_unified_flips_with_same_refresh_token() {
+        let legacy_fp = observation_fingerprint("same-refresh-token", Some("user@example.test"), false);
+        let unified_fp = observation_fingerprint("same-refresh-token", Some("user@example.test"), true);
+        assert_ne!(legacy_fp, unified_fp);
+
+        let legacy_no_email = observation_fingerprint("same-refresh-token", None, false);
+        let unified_no_email = observation_fingerprint("same-refresh-token", None, true);
+        assert_ne!(legacy_no_email, unified_no_email);
+    }
+
+    #[test]
+    fn desktop_app_storage_last_login_username_restores_only_when_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage_path = dir.path().join("app_storage.json");
+        assert_eq!(
+            read_desktop_app_storage_last_login_username(dir.path()).unwrap(),
+            None
+        );
+
+        std::fs::write(
+            &storage_path,
+            r#"{"agy.onboarding.lastLoginUsername":"prev@example.test","windowBounds":{"x":10}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_desktop_app_storage_last_login_username(dir.path()).unwrap(),
+            Some(Some("prev@example.test".to_string()))
+        );
+
+        sync_desktop_profile_state(dir.path(), "target@example.test").unwrap();
+        // CAS match restores previous value and preserves unrelated keys.
+        assert!(restore_desktop_app_storage_last_login_username(
+            dir.path(),
+            "target@example.test",
+            Some("prev@example.test"),
+        )
+        .unwrap());
+        let parsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&storage_path).unwrap()).unwrap();
+        assert_eq!(parsed["agy.onboarding.lastLoginUsername"], "prev@example.test");
+        assert_eq!(parsed["windowBounds"]["x"], 10);
+
+        // External change (different email) must NOT be overwritten.
+        assert!(!restore_desktop_app_storage_last_login_username(
+            dir.path(),
+            "target@example.test",
+            Some("other@example.test"),
+        )
+        .unwrap());
+        let parsed_after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&storage_path).unwrap()).unwrap();
+        assert_eq!(parsed_after["agy.onboarding.lastLoginUsername"], "prev@example.test");
     }
 }

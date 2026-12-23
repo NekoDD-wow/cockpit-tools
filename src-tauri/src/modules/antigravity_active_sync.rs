@@ -320,6 +320,33 @@ pub(crate) fn reconcile_with_hooks<G>(
     plan_bindings: impl FnOnce(&str) -> Result<BindingSyncPlan, String>,
     commit_state: impl FnOnce(&str, &BindingSyncPlan) -> Result<bool, String>,
 ) -> Result<ReconcileOutcome, String> {
+    reconcile_with_hooks_and_heal(
+        cache,
+        catalog_epoch,
+        try_acquire_gate,
+        is_pending,
+        read_observation,
+        load_accounts,
+        load_current_id,
+        plan_bindings,
+        commit_state,
+        |_, _, _| Ok(false),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reconcile_with_hooks_and_heal<G>(
+    cache: &Mutex<Option<ReconciledObservation>>,
+    catalog_epoch: &AtomicU64,
+    try_acquire_gate: impl FnOnce() -> Result<G, String>,
+    is_pending: impl Fn() -> bool,
+    read_observation: impl Fn() -> Result<Option<AntigravityCredentialObservation>, String>,
+    load_accounts: impl FnOnce() -> Result<Vec<Account>, String>,
+    load_current_id: impl FnOnce() -> Result<Option<String>, String>,
+    plan_bindings: impl FnOnce(&str) -> Result<BindingSyncPlan, String>,
+    commit_state: impl FnOnce(&str, &BindingSyncPlan) -> Result<bool, String>,
+    heal_unified_metadata: impl FnOnce(&str, &str, Option<&str>) -> Result<bool, String>,
+) -> Result<ReconcileOutcome, String> {
     let _permit = match try_acquire_gate() {
         Ok(permit) => permit,
         Err(error) if error == "ANTIGRAVITY_SWITCH_BUSY" => {
@@ -367,11 +394,20 @@ pub(crate) fn reconcile_with_hooks<G>(
         return Ok(ReconcileOutcome::NoMatchingAccount);
     };
 
+    let needs_unified_heal = observation.unified
+        && accounts
+            .iter()
+            .find(|account| account.id == matched_id)
+            .is_some_and(|account| {
+                super::account_needs_unified_metadata_heal(account, &observation.refresh_token)
+            });
+
     let plan = plan_bindings(&matched_id)?;
     let current_id = load_current_id()?;
-    let needs_update = current_id.as_deref() != Some(matched_id.as_str())
+    let needs_state_update = current_id.as_deref() != Some(matched_id.as_str())
         || plan.update_legacy_binding
         || plan.update_ide_binding;
+    let needs_update = needs_state_update || needs_unified_heal;
 
     // Abort if an account upsert landed while we were reading the catalog so we never commit
     // or cache a positive match built against a superseded refresh_token.
@@ -410,7 +446,20 @@ pub(crate) fn reconcile_with_hooks<G>(
         return Ok(ReconcileOutcome::AbortedCredentialChanged);
     }
 
-    let updated = commit_state(&matched_id, &plan)?;
+    let healed = if needs_unified_heal {
+        heal_unified_metadata(
+            &matched_id,
+            &observation.refresh_token,
+            observation.scope.as_deref(),
+        )?
+    } else {
+        false
+    };
+    let updated = if needs_state_update {
+        commit_state(&matched_id, &plan)?
+    } else {
+        false
+    };
     if let Ok(mut guard) = cache.lock() {
         if catalog_epoch.load(Ordering::SeqCst) != epoch_before_load {
             return Ok(ReconcileOutcome::AbortedCredentialChanged);
@@ -420,8 +469,10 @@ pub(crate) fn reconcile_with_hooks<G>(
             matched_id: Some(matched_id.clone()),
         });
     }
-    if updated {
-        logger::log_info("[Antigravity] 检测到外部凭据切换，已热更新当前激活账号");
+    if updated || healed {
+        if updated {
+            logger::log_info("[Antigravity] 检测到外部凭据切换，已热更新当前激活账号");
+        }
         Ok(ReconcileOutcome::Updated {
             account_id: matched_id,
         })
@@ -434,8 +485,11 @@ pub(crate) fn reconcile_with_hooks<G>(
 
 /// Passively reconcile Cockpit Tools' active Antigravity account and shared
 /// default bindings against the live credential when an external change occurs.
+/// Also performs zero-network local auto-healing of legacy account metadata
+/// (`oauth_client_key` and `granted_scopes`) when a live unified credential
+/// matches an existing stored record by exact `refresh_token`.
 pub(crate) fn reconcile_antigravity_active_account() -> Result<ReconcileOutcome, String> {
-    reconcile_with_hooks(
+    reconcile_with_hooks_and_heal(
         &LAST_RECONCILED_STATE,
         &ACCOUNT_CATALOG_EPOCH,
         || super::try_begin_antigravity_switch(&super::ANTIGRAVITY_SWITCH_GATE),
@@ -449,6 +503,7 @@ pub(crate) fn reconcile_antigravity_active_account() -> Result<ReconcileOutcome,
         super::get_current_account_id,
         compute_runtime_binding_plan,
         commit_active_sync_state,
+        super::heal_account_unified_metadata_local,
     )
 }
 
@@ -694,6 +749,8 @@ mod tests {
         let live = std::cell::RefCell::new(Some(AntigravityCredentialObservation {
             refresh_token: "rt-a".into(),
             verified_email: None,
+            unified: false,
+            scope: None,
             fingerprint: "fp-a".into(),
         }));
 
@@ -765,6 +822,8 @@ mod tests {
         *live.borrow_mut() = Some(AntigravityCredentialObservation {
             refresh_token: "rt-b".into(),
             verified_email: None,
+            unified: false,
+            scope: None,
             fingerprint: "fp-b".into(),
         });
         let racy_missing = reconcile_with_hooks(
@@ -802,6 +861,8 @@ mod tests {
                 Ok(Some(AntigravityCredentialObservation {
                     refresh_token: if n == 0 { "rt-b".into() } else { "rt-c".into() },
                     verified_email: None,
+                    unified: false,
+                    scope: None,
                     fingerprint: if n == 0 { "fp-b".into() } else { "fp-c".into() },
                 }))
             },
@@ -884,6 +945,8 @@ mod tests {
         *live.borrow_mut() = Some(AntigravityCredentialObservation {
             refresh_token: "rt-d".into(),
             verified_email: None,
+            unified: false,
+            scope: None,
             fingerprint: "fp-d".into(),
         });
         let cached_missing = reconcile_with_hooks(
@@ -909,5 +972,113 @@ mod tests {
         );
         on_account_catalog_updated(&epoch, &cache, "other");
         assert!(cache.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn reconcile_auto_heals_legacy_account_unified_metadata_without_network_calls() {
+        let cache: Mutex<Option<ReconciledObservation>> = Mutex::new(None);
+        let epoch = AtomicU64::new(0);
+        let accounts = std::cell::RefCell::new(vec![test_account(
+            "acc-legacy",
+            "legacy@example.test",
+            "rt-same",
+            false,
+        )]);
+        let current_id = std::cell::RefCell::new(Some("acc-legacy".to_string()));
+
+        // First observe legacy credential (unified=false): already synced, no heal.
+        let legacy_fp = antigravity_credential::observation_fingerprint("rt-same", None, false);
+        let unified_fp = antigravity_credential::observation_fingerprint("rt-same", None, true);
+        assert_ne!(legacy_fp, unified_fp);
+
+        let live = std::cell::RefCell::new(Some(AntigravityCredentialObservation {
+            refresh_token: "rt-same".into(),
+            verified_email: None,
+            unified: false,
+            scope: None,
+            fingerprint: legacy_fp,
+        }));
+        let healed_calls = std::cell::Cell::new(0);
+        let first = reconcile_with_hooks_and_heal(
+            &cache,
+            &epoch,
+            || Ok(()),
+            || false,
+            || Ok(live.borrow().clone()),
+            || Ok(accounts.borrow().clone()),
+            || Ok(current_id.borrow().clone()),
+            |_| {
+                Ok(BindingSyncPlan {
+                    update_legacy_binding: false,
+                    update_ide_binding: false,
+                })
+            },
+            |_, _| unreachable!("current_id already matches"),
+            |_, _, _| {
+                healed_calls.set(healed_calls.get() + 1);
+                Ok(true)
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            first,
+            ReconcileOutcome::AlreadySynced {
+                account_id: "acc-legacy".into()
+            }
+        );
+        assert_eq!(healed_calls.get(), 0);
+
+        // Now live credential transitions to unified=true with the SAME refresh_token:
+        // fingerprint changes, reconcile runs even though current_id already matches, and heals metadata!
+        *live.borrow_mut() = Some(AntigravityCredentialObservation {
+            refresh_token: "rt-same".into(),
+            verified_email: None,
+            unified: true,
+            scope: Some(crate::modules::oauth::FLEXIBLE_API_SCOPE.into()),
+            fingerprint: unified_fp,
+        });
+        let second = reconcile_with_hooks_and_heal(
+            &cache,
+            &epoch,
+            || Ok(()),
+            || false,
+            || Ok(live.borrow().clone()),
+            || Ok(accounts.borrow().clone()),
+            || Ok(current_id.borrow().clone()),
+            |_| {
+                Ok(BindingSyncPlan {
+                    update_legacy_binding: false,
+                    update_ide_binding: false,
+                })
+            },
+            |_, _| unreachable!("current_id already matches"),
+            |id, rt, scope| {
+                healed_calls.set(healed_calls.get() + 1);
+                assert_eq!(id, "acc-legacy");
+                assert_eq!(rt, "rt-same");
+                let mut list = accounts.borrow_mut();
+                let acc = list.iter_mut().find(|a| a.id == id).unwrap();
+                Ok(super::super::upgrade_token_to_unified_metadata(
+                    &mut acc.token,
+                    scope,
+                ))
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            second,
+            ReconcileOutcome::Updated {
+                account_id: "acc-legacy".into()
+            }
+        );
+        assert_eq!(healed_calls.get(), 1);
+        let healed_account = &accounts.borrow()[0];
+        assert_eq!(
+            healed_account.token.oauth_client_key.as_deref(),
+            Some(crate::modules::oauth::UNIFIED_OAUTH_CLIENT_KEY)
+        );
+        assert!(crate::modules::oauth::scope_has_flexible_api(
+            healed_account.token.granted_scopes.as_deref()
+        ));
     }
 }

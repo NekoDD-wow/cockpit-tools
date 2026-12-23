@@ -34,6 +34,15 @@ export function formatAntigravitySwitchError(t: TFunction, error: unknown): stri
   const proxyLaunchError = formatProxyLaunchError(t, raw);
   if (proxyLaunchError) return proxyLaunchError;
   if (raw === 'ANTIGRAVITY_SWITCH_BUSY') return t('messages.antigravitySwitchBusy');
+  if (raw === 'ANTIGRAVITY_SWITCH_ROLLED_BACK') return t('messages.antigravitySwitchRolledBack');
+  const rolledBack = /^ANTIGRAVITY_SWITCH_ROLLED_BACK:\s*([\s\S]*)$/.exec(raw);
+  if (rolledBack) {
+    const inner = rolledBack[1].trim();
+    if (!inner || inner === 'ANTIGRAVITY_RELOAD_UNCONFIRMED') {
+      return t('messages.antigravitySwitchRolledBack');
+    }
+    return t('messages.antigravitySwitchRolledBackWithDetail', { error: inner });
+  }
   if (raw === 'ANTIGRAVITY_RENEWAL_FAILED' || raw.includes('[transient_transport]')) return t('messages.antigravityRenewalFailed');
   if (raw === 'ANTIGRAVITY_SWITCH_PREPARATION_TIMEOUT') return t('messages.antigravitySwitchPrepareTimeout');
   if (raw.endsWith('ANTIGRAVITY_CLI_PROBE_TIMEOUT')) return t('accounts.oauth.cliProbeTimeout');

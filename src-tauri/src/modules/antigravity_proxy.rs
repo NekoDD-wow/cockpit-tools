@@ -799,36 +799,55 @@ pub async fn launch_proxy(account_id: &str) -> Result<LaunchProxy, String> {
     Ok(LaunchProxy::Entry(port))
 }
 
-/// Resolve the launch proxy AND verify live upstream reachability before starting a client
-/// (respecting Antigravity's offline switch mode).
+/// Resolve the launch proxy AND verify live upstream reachability before starting a client.
+///
+/// Reachability verification stays active even when `antigravity_offline_switch_mode` is enabled:
+/// offline switch mode blocks outbound Google/Antigravity account API calls (token refresh / quota
+/// fetch), whereas this probe only tests generic HTTP 204 connectivity through the configured proxy
+/// with zero account tokens so dead or timed-out nodes fail closed before closing Antigravity or
+/// overwriting credentials.
 pub async fn launch_proxy_verified(account_id: &str) -> Result<LaunchProxy, String> {
+    launch_proxy_verified_with(account_id, |id, proxy| async move {
+        match proxy {
+            LaunchProxy::Follow | LaunchProxy::Direct => Ok(()),
+            LaunchProxy::Entry(_) => {
+                super::codex_proxy_runtime::ensure_launch_target_verified(&id)
+                    .await?
+                    .ok_or_else(|| STALE.to_string())?;
+                Ok(())
+            }
+            LaunchProxy::Legacy(url) => {
+                // Unified proxy resolves through runtime desktop_target; legacy direct URLs probe directly.
+                if super::codex_proxy_runtime::ensure_launch_target_verified(&id)
+                    .await?
+                    .is_none()
+                {
+                    let sig = super::codex_proxy_runtime::signature(&url);
+                    super::codex_proxy_launch_check::verify_launch_target_reachable(
+                        &id, &sig, &url, None,
+                    )
+                    .await?;
+                }
+                Ok(())
+            }
+        }
+    })
+    .await
+}
+
+async fn launch_proxy_verified_with<F, Fut>(
+    account_id: &str,
+    verify_target: F,
+) -> Result<LaunchProxy, String>
+where
+    F: FnOnce(String, LaunchProxy) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
     let proxy = launch_proxy(account_id).await?;
-    if super::config::antigravity_offline_switch_mode() {
-        return Ok(proxy);
-    }
-    let id = route_id(account_id);
     match &proxy {
         LaunchProxy::Follow | LaunchProxy::Direct => {}
-        LaunchProxy::Entry(_) => {
-            super::codex_proxy_runtime::ensure_launch_target_verified(&id)
-                .await?
-                .ok_or(STALE)?;
-        }
-        LaunchProxy::Legacy(url) => {
-            // Unified proxy resolves through runtime desktop_target; legacy direct URLs probe directly.
-            if super::codex_proxy_runtime::ensure_launch_target_verified(&id)
-                .await?
-                .is_none()
-            {
-                let sig = super::codex_proxy_runtime::signature(url);
-                super::codex_proxy_launch_check::verify_launch_target_reachable(
-                    &id,
-                    &sig,
-                    url,
-                    None,
-                )
-                .await?;
-            }
+        LaunchProxy::Entry(_) | LaunchProxy::Legacy(_) => {
+            verify_target(route_id(account_id), proxy.clone()).await?;
         }
     }
     Ok(proxy)

@@ -13,6 +13,7 @@ use std::{
 };
 
 tokio::task_local! { static SWITCH: u64; }
+static LATEST_RUN_ID: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn version(raw: &str) -> &str {
     if !raw.is_empty()
@@ -28,9 +29,11 @@ pub(crate) fn version(raw: &str) -> &str {
 }
 
 fn reason(error: &str) -> &'static str {
-    match error.split(':').next().unwrap_or("") {
+    let code = error.split(':').next().unwrap_or("").trim();
+    match code {
         "ANTIGRAVITY_SWITCH_BUSY" => "busy_or_conflict",
         "ANTIGRAVITY_SWITCH_STATE_SAVE_FAILED" => "state_save",
+        "ANTIGRAVITY_SWITCH_ROLLED_BACK" => "switch_rolled_back",
         "ANTIGRAVITY_UNIFIED_LOGIN_UNAVAILABLE" | "ANTIGRAVITY_UNIFIED_LOGIN_REQUIRED" => "unified_login",
         "ANTIGRAVITY_DESKTOP_OUTDATED" | "ANTIGRAVITY_IDE_OUTDATED"
         | "ANTIGRAVITY_VERSION_UNKNOWN" => "client_version",
@@ -42,6 +45,37 @@ fn reason(error: &str) -> &'static str {
         | "ANTIGRAVITY_ACCOUNT_USED_BY_NAMED_INSTANCE" => "instance_conflict",
         "APP_PATH_NOT_FOUND" => "missing_app",
         "ANTIGRAVITY_CLI_SWITCHED_TERMINAL_FAILED" => "terminal_launch",
+        "ANTIGRAVITY_PROXY_STALE"
+        | "PROXY_NODE_STALE"
+        | "UNIFIED_PROXY_STALE"
+        | "CLIENT_PROXY_STALE"
+        | "PROXY_ACCOUNT_STALE"
+        | "PROXY_NOT_FOUND"
+        | "PROXY_RESOURCE_INVALID"
+        | "UNIFIED_PROXY_INVALID" => "proxy_stale",
+        "PROXY_LAUNCH_TIMEOUT"
+        | "PROXY_PROBE_TIMEOUT"
+        | "PROXY_CONNECT_TIMEOUT"
+        | "PROXY_RUNTIME_READ_TIMEOUT"
+        | "UNIFIED_PROXY_TIMEOUT"
+        | "ANTIGRAVITY_PROXY_TIMEOUT" => "proxy_timeout",
+        "PROXY_NODE_UNREACHABLE"
+        | "PROXY_PROBE_FAILED"
+        | "PROXY_PROBE_RESPONSE"
+        | "PROXY_CLIENT_FAILED"
+        | "PROXY_CONNECT_FAILED"
+        | "PROXY_CONNECTION_REFUSED"
+        | "PROXY_DNS_FAILED"
+        | "PROXY_TLS_FAILED"
+        | "PROXY_HANDSHAKE_FAILED"
+        | "PROXY_ECH_DNS"
+        | "PROXY_FAKE_IP_BLOCKED"
+        | "PROXY_TARGET_FAILED"
+        | "PROXY_INTERFACE_FAILED"
+        | "PROXY_NETWORK_INVALID" => "proxy_unreachable",
+        _ if code.starts_with("ANTIGRAVITY_PROXY_")
+            || code.starts_with("PROXY_")
+            || code.starts_with("UNIFIED_PROXY_") => "proxy_error",
         _ if error.contains("invalid_grant") => "invalid_grant",
         _ => "other",
     }
@@ -49,6 +83,10 @@ fn reason(error: &str) -> &'static str {
 
 pub(crate) fn current() -> Option<u64> {
     SWITCH.try_with(|id| *id).ok()
+}
+
+pub(crate) fn latest_run_id() -> u64 {
+    LATEST_RUN_ID.load(Ordering::SeqCst)
 }
 
 pub(crate) fn event(fields: std::fmt::Arguments<'_>) {
@@ -62,6 +100,7 @@ pub(crate) async fn run<T>(
 ) -> Result<T, String> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    LATEST_RUN_ID.store(id, Ordering::SeqCst);
     SWITCH.scope(id, async {
         let start = Instant::now();
         event(format_args!("stage=start os={} cockpit={} target={target} launch={launch}", std::env::consts::OS, env!("CARGO_PKG_VERSION")));
@@ -109,6 +148,7 @@ struct Pending {
     digest: String,
     email_digest: String,
     last_login: Option<bool>,
+    login_confirmed: bool,
     last: Option<&'static str>,
 }
 static PENDING: Mutex<Option<Pending>> = Mutex::new(None);
@@ -122,6 +162,7 @@ pub(crate) fn launched(account: &crate::models::Account) {
                 digest: token_fingerprint(&account.token.refresh_token),
                 email_digest: token_fingerprint(&account.email.trim().to_ascii_lowercase()),
                 last_login: None,
+                login_confirmed: false,
                 last: None,
             });
         }
@@ -144,6 +185,39 @@ pub(crate) fn client_snapshot(id: u64, email: &str) {
     }
 }
 
+pub(crate) fn login_match_state(id: u64) -> Option<bool> {
+    let Ok(pending) = PENDING.try_lock() else {
+        return None;
+    };
+    let watch = pending.as_ref()?;
+    if watch.id != id {
+        return None;
+    }
+    if watch.login_confirmed {
+        Some(true)
+    } else {
+        watch.last_login
+    }
+}
+
+pub(crate) fn mark_login_confirmed(id: u64, source: &'static str) {
+    let Ok(mut pending) = PENDING.try_lock() else {
+        return;
+    };
+    let Some(watch) = pending.as_mut() else {
+        return;
+    };
+    if watch.id != id || watch.login_confirmed {
+        return;
+    }
+    watch.login_confirmed = true;
+    watch.last_login = Some(true);
+    logger::log_info(&format!(
+        "[AG Switch] run={id} stage=post_launch source={source} login_confirmed=true elapsed_ms={}",
+        watch.started.elapsed().as_millis()
+    ));
+}
+
 impl Pending {
     fn login(&mut self, id: u64, email: &str) -> Option<bool> {
         if self.id != id
@@ -153,7 +227,20 @@ impl Pending {
             return None;
         }
         let matched = self.email_digest == token_fingerprint(&email.trim().to_ascii_lowercase());
+        if matched {
+            self.login_confirmed = true;
+        }
         (self.last_login.replace(matched) != Some(matched)).then_some(matched)
+    }
+
+    fn login_status_label(&self) -> &'static str {
+        if self.login_confirmed {
+            "confirmed"
+        } else if self.last_login == Some(false) {
+            "mismatch"
+        } else {
+            "pending"
+        }
     }
 
     fn check(&mut self, observed: Result<Option<&str>, ()>) -> Option<&'static str> {
@@ -184,7 +271,14 @@ pub(crate) fn observe(result: &Result<Option<AntigravityCredentialObservation>, 
         .map(|v| v.as_ref().map(|item| item.refresh_token.as_str()))
         .map_err(|_| ());
     if let Some(state) = watch.check(observed) {
-        logger::log_info(&format!("[AG Switch] run={} stage=post_launch source=silent_store credential={state} elapsed_ms={}", watch.id,elapsed.as_millis()));
+        // Explicit separation: silent store match only proves the written credential
+        // is still in the OS store, NOT that the official client signed in.
+        logger::log_info(&format!(
+            "[AG Switch] run={} stage=post_launch source=silent_store credential={state} login_confirmed={} elapsed_ms={}",
+            watch.id,
+            watch.login_status_label(),
+            elapsed.as_millis()
+        ));
     }
 }
 
@@ -204,6 +298,21 @@ mod tests {
     }
 
     #[test]
+    fn diagnostics_reason_maps_proxy_and_rollback_codes_explicitly() {
+        assert_eq!(reason("ANTIGRAVITY_PROXY_STALE"), "proxy_stale");
+        assert_eq!(reason("PROXY_NODE_STALE"), "proxy_stale");
+        assert_eq!(reason("UNIFIED_PROXY_STALE"), "proxy_stale");
+        assert_eq!(reason("PROXY_NODE_UNREACHABLE"), "proxy_unreachable");
+        assert_eq!(reason("PROXY_CONNECT_FAILED"), "proxy_unreachable");
+        assert_eq!(reason("PROXY_LAUNCH_TIMEOUT"), "proxy_timeout");
+        assert_eq!(reason("PROXY_PROBE_TIMEOUT"), "proxy_timeout");
+        assert_eq!(reason("ANTIGRAVITY_PROXY_ENTRY_UNAVAILABLE"), "proxy_error");
+        assert_eq!(reason("ANTIGRAVITY_PROXY_STORAGE"), "proxy_error");
+        assert_eq!(reason("PROXY_ENGINE_START_FAILED"), "proxy_error");
+        assert_eq!(reason("ANTIGRAVITY_SWITCH_ROLLED_BACK: spawn failed"), "switch_rolled_back");
+    }
+
+    #[test]
     fn passive_observation_only_reports_changes() {
         let mut watch = Pending {
             id: 1,
@@ -211,12 +320,16 @@ mod tests {
             digest: token_fingerprint("fixture"),
             email_digest: token_fingerprint("user@example.org"),
             last_login: None,
+            login_confirmed: false,
             last: None,
         };
+        assert_eq!(watch.login_status_label(), "pending");
         assert_eq!(watch.login(2, "old@example.org"), None);
-        assert_eq!(watch.login(1, "USER@example.org"), Some(true));
-        assert_eq!(watch.login(1, "user@example.org"), None);
         assert_eq!(watch.login(1, "other@example.org"), Some(false));
+        assert_eq!(watch.login_status_label(), "mismatch");
+        assert_eq!(watch.login(1, "USER@example.org"), Some(true));
+        assert_eq!(watch.login_status_label(), "confirmed");
+        assert_eq!(watch.login(1, "user@example.org"), None);
         assert_eq!(watch.check(Ok(Some("fixture"))), Some("match"));
         assert_eq!(watch.check(Ok(Some("fixture"))), None);
         assert_eq!(watch.check(Ok(Some("rotated"))), Some("changed"));

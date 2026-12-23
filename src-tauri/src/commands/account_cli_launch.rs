@@ -66,7 +66,7 @@ async fn switch_antigravity_cli_inner(
 
     ag_diag::blocking(move || {
         let _permit = permit;
-        let (account, _) = modules::antigravity_shared_switch::switch(
+        let outcome = modules::antigravity_shared_switch::switch(
             &account,
             modules::antigravity_shared_switch::SwitchTarget::Cli,
             false,
@@ -74,6 +74,7 @@ async fn switch_antigravity_cli_inner(
             shared_ide,
             &launch_proxy,
         )?;
+        let account = outcome.account;
         modules::websocket::broadcast_account_switched(&account.id, &account.email);
         modules::websocket::broadcast_data_changed("switch_antigravity_cli");
         let _ = modules::tray::update_tray_menu(&app);

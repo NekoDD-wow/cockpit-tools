@@ -1145,6 +1145,44 @@ where
     Ok(ManualRefreshOutcome::Refreshed(updated_account))
 }
 
+/// Probe whether a freshly launched Antigravity language server hub (started
+/// at or after `started_after`) reports an authenticated session matching
+/// `expected_email` over strictly local `127.0.0.1` RPC (0 outbound internet calls).
+pub(crate) async fn probe_local_ls_authenticated_for(
+    expected_email: &str,
+    started_after: SystemTime,
+) -> bool {
+    let hubs = match tokio::task::spawn_blocking(load_hub_candidates).await {
+        Ok(hubs) => hubs,
+        Err(_) => return false,
+    };
+    let fresh_hubs: Vec<HubCandidate> = hubs
+        .into_iter()
+        .filter(|hub| {
+            hub.pid.is_some()
+                && hub.started_at.is_some_and(|started| {
+                    started
+                        .checked_add(HUB_PROCESS_TIME_DRIFT_TOLERANCE)
+                        .is_some_and(|adjusted| adjusted >= started_after)
+                })
+        })
+        .collect();
+    if fresh_hubs.is_empty() {
+        return false;
+    }
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .connect_timeout(Duration::from_secs(1))
+        .no_proxy()
+        .build()
+    else {
+        return false;
+    };
+    fetch_quota_groups_from_hubs(&client, &fresh_hubs, expected_email)
+        .await
+        .is_ok()
+}
+
 /// Manually refresh the currently active official Antigravity account through
 /// the local language server RPC (`127.0.0.1`), bypassing the 10-minute
 /// background cooldown while keeping all non-active accounts 100% frozen.

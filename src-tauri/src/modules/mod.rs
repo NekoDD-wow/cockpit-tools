@@ -52,6 +52,7 @@ pub mod antigravity_proxy;
 pub(crate) mod platform_account_proxy;
 pub(crate) mod antigravity_shared_switch;
 pub(crate) mod antigravity_switch_diagnostics;
+pub(crate) mod antigravity_switch_rollback;
 pub mod antigravity_switch_history;
 pub mod antigravity_token_usage;
 pub(crate) mod account_usage_attribution;

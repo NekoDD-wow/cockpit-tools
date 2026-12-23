@@ -906,6 +906,90 @@ pub(super) fn create_pending_oauth_account_with_tags(
     Ok(account)
 }
 
+/// Pure local metadata upgrade helper: ensures a unified OAuth token carries both
+/// `oauth_client_key = "antigravity_unified"` and `flexible-api` in `granted_scopes`.
+/// Never downgrades unified -> legacy and performs zero network calls.
+pub(crate) fn upgrade_token_to_unified_metadata(
+    token: &mut TokenData,
+    observed_scope: Option<&str>,
+) -> bool {
+    let mut changed = false;
+    if token.oauth_client_key.as_deref() != Some(modules::oauth::UNIFIED_OAUTH_CLIENT_KEY) {
+        token.oauth_client_key = Some(modules::oauth::UNIFIED_OAUTH_CLIENT_KEY.to_string());
+        changed = true;
+    }
+    if !modules::oauth::scope_has_flexible_api(token.granted_scopes.as_deref()) {
+        let next_scope = observed_scope
+            .map(str::trim)
+            .filter(|scope| modules::oauth::scope_has_flexible_api(Some(scope)))
+            .map(str::to_string)
+            .unwrap_or_else(|| match token.granted_scopes.as_deref().map(str::trim) {
+                Some(existing) if !existing.is_empty() => {
+                    format!("{existing} {}", modules::oauth::FLEXIBLE_API_SCOPE)
+                }
+                _ => modules::oauth::FLEXIBLE_API_SCOPE.to_string(),
+            });
+        token.granted_scopes = Some(next_scope);
+        changed = true;
+    }
+    changed
+}
+
+fn token_needs_unified_metadata_heal(token: &TokenData, refresh_token: &str) -> bool {
+    let target = refresh_token.trim();
+    if target.is_empty() || token.refresh_token.trim() != target {
+        return false;
+    }
+    token.oauth_client_key.as_deref() != Some(modules::oauth::UNIFIED_OAUTH_CLIENT_KEY)
+        || !modules::oauth::scope_has_flexible_api(token.granted_scopes.as_deref())
+}
+
+/// Returns true when the account holds a token matching `refresh_token` that is missing
+/// either `oauth_client_key = "antigravity_unified"` or the `flexible-api` scope.
+pub(crate) fn account_needs_unified_metadata_heal(account: &Account, refresh_token: &str) -> bool {
+    token_needs_unified_metadata_heal(&account.token, refresh_token)
+        || account
+            .alternate_login
+            .as_ref()
+            .is_some_and(|alt| token_needs_unified_metadata_heal(alt, refresh_token))
+}
+
+/// Pure local auto-heal for legacy account records whose stored `refresh_token` matches
+/// an observed live unified credential. Upgrades `oauth_client_key` and `granted_scopes`
+/// in place with zero network calls and never downgrades unified -> legacy.
+pub(crate) fn heal_account_unified_metadata_local(
+    account_id: &str,
+    expected_refresh_token: &str,
+    observed_scope: Option<&str>,
+) -> Result<bool, String> {
+    let target_rt = expected_refresh_token.trim();
+    if target_rt.is_empty() {
+        return Ok(false);
+    }
+    let mut healed = false;
+    update_account_fields(account_id, |account| {
+        if account.token.refresh_token.trim() == target_rt {
+            if upgrade_token_to_unified_metadata(&mut account.token, observed_scope) {
+                healed = true;
+            }
+        } else if let Some(alt) = account.alternate_login.as_mut() {
+            if alt.refresh_token.trim() == target_rt
+                && upgrade_token_to_unified_metadata(alt, observed_scope)
+            {
+                account.prefer_unified_login();
+                healed = true;
+            }
+        }
+        Ok(())
+    })?;
+    if healed {
+        modules::logger::log_info(&format!(
+            "[Antigravity] 已本地自动补全旧账号的 unified OAuth 元数据: account_id={account_id}"
+        ));
+    }
+    Ok(healed)
+}
+
 /// 添加或更新账号
 pub fn upsert_account(
     email: String,
@@ -913,6 +997,10 @@ pub fn upsert_account(
     token: TokenData,
 ) -> Result<Account, String> {
     let email = email.trim().to_string();
+    let mut token = token;
+    if token.is_unified_oauth() {
+        upgrade_token_to_unified_metadata(&mut token, None);
+    }
     let _lock = lock_account_index()?;
     let mut index = load_account_index_locked()?;
     let existing_account_id = index
@@ -952,6 +1040,19 @@ pub fn upsert_account(
         } else {
             account.alternate_login = None;
             account.direct_quota = false;
+        }
+        // Never downgrade unified -> legacy when updating the same refresh token.
+        if !next_token.is_unified_oauth()
+            && account.token.is_unified_oauth()
+            && !next_token.refresh_token.trim().is_empty()
+            && next_token.refresh_token.trim() == account.token.refresh_token.trim()
+        {
+            upgrade_token_to_unified_metadata(
+                &mut next_token,
+                account.token.granted_scopes.as_deref(),
+            );
+        } else if next_token.is_unified_oauth() {
+            upgrade_token_to_unified_metadata(&mut next_token, None);
         }
         if next_token.project_id.is_none() {
             next_token.project_id = account.token.project_id.clone();
@@ -3268,7 +3369,7 @@ async fn perform_ide_switch_inner(
     let reload = dual_no_restart || (launch && prefer_service_reload(account_id).await?);
     let account = prepare_antigravity_switch(account_id).await?;
     ag_diag::blocking(move || {
-        let (account, launch_error) = modules::antigravity_shared_switch::switch(
+        let outcome = modules::antigravity_shared_switch::switch(
             &account,
             modules::antigravity_shared_switch::SwitchTarget::Ide,
             launch || dual_no_restart,
@@ -3276,7 +3377,12 @@ async fn perform_ide_switch_inner(
             true,
             &launch_proxy,
         )?;
-        Ok(IdeSwitchResult { account, launch_error, permit, shared: true })
+        Ok(IdeSwitchResult {
+            account: outcome.account,
+            launch_error: outcome.launch_error,
+            permit,
+            shared: true,
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -3610,5 +3716,118 @@ mod quota_alert_label_tests {
         assert_eq!(quota_alert_platform_label("antigravity"), "Antigravity IDE");
         // Only the unknown case may fall back to the default platform.
         assert_eq!(quota_alert_platform_label("qoder-typo"), "Antigravity IDE");
+    }
+}
+
+#[cfg(test)]
+mod unified_metadata_self_heal_tests {
+    use super::*;
+
+    struct TempDataDirGuard {
+        _dir: tempfile::TempDir,
+        previous: [Option<std::ffi::OsString>; 2],
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl TempDataDirGuard {
+        fn new() -> Self {
+            let lock = TEST_DATA_DIR_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let dir = tempfile::tempdir().unwrap();
+            let keys = ["COCKPIT_TOOLS_TEST_DATA_DIR", "COCKPIT_TOOLS_DATA_DIR"];
+            let previous = keys.map(std::env::var_os);
+            for key in keys {
+                std::env::set_var(key, dir.path());
+            }
+            Self {
+                _dir: dir,
+                previous,
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for TempDataDirGuard {
+        fn drop(&mut self) {
+            for (key, old) in ["COCKPIT_TOOLS_TEST_DATA_DIR", "COCKPIT_TOOLS_DATA_DIR"]
+                .into_iter()
+                .zip(&self.previous)
+            {
+                match old {
+                    Some(old) => std::env::set_var(key, old),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn heal_local_and_upsert_upgrade_legacy_metadata_and_never_downgrade() {
+        let _guard = TempDataDirGuard::new();
+        let legacy_token = TokenData::new(
+            "access-1".into(),
+            "rt-legacy-2635".into(),
+            3600,
+            Some("user2635@example.test".into()),
+            None,
+            None,
+        );
+        let saved = upsert_account("user2635@example.test".into(), None, legacy_token).unwrap();
+        assert!(saved.token.oauth_client_key.is_none());
+        assert!(saved.token.granted_scopes.is_none());
+        assert!(account_needs_unified_metadata_heal(&saved, "rt-legacy-2635"));
+
+        // Pure local heal upgrades oauth_client_key and flexible-api scope with 0 network calls.
+        let healed = heal_account_unified_metadata_local(&saved.id, "rt-legacy-2635", None).unwrap();
+        assert!(healed);
+        let reloaded = load_account(&saved.id).unwrap();
+        assert_eq!(
+            reloaded.token.oauth_client_key.as_deref(),
+            Some(modules::oauth::UNIFIED_OAUTH_CLIENT_KEY)
+        );
+        assert!(modules::oauth::scope_has_flexible_api(
+            reloaded.token.granted_scopes.as_deref()
+        ));
+        assert!(!account_needs_unified_metadata_heal(&reloaded, "rt-legacy-2635"));
+
+        // Second heal is a no-op.
+        assert!(!heal_account_unified_metadata_local(&saved.id, "rt-legacy-2635", None).unwrap());
+
+        // Re-importing the same refresh_token without unified flags must NOT downgrade unified -> legacy.
+        let stale_legacy_reimport = TokenData::new(
+            "access-2".into(),
+            "rt-legacy-2635".into(),
+            3600,
+            Some("user2635@example.test".into()),
+            None,
+            None,
+        );
+        let after_reimport =
+            upsert_account("user2635@example.test".into(), None, stale_legacy_reimport).unwrap();
+        assert_eq!(
+            after_reimport.token.oauth_client_key.as_deref(),
+            Some(modules::oauth::UNIFIED_OAUTH_CLIENT_KEY)
+        );
+        assert!(modules::oauth::scope_has_flexible_api(
+            after_reimport.token.granted_scopes.as_deref()
+        ));
+
+        // Upserting a unified token lacking granted_scopes populates flexible-api automatically.
+        let legacy2 = upsert_account(
+            "user2@example.test".into(),
+            None,
+            TokenData::new("a".into(), "rt-2".into(), 3600, None, None, None),
+        )
+        .unwrap();
+        assert!(!legacy2.token.is_unified_oauth());
+        let unified_without_scope = TokenData::new("a2".into(), "rt-2".into(), 3600, None, None, None)
+            .with_oauth_metadata(Some(modules::oauth::UNIFIED_OAUTH_CLIENT_KEY.into()), None);
+        let upgraded = upsert_account("user2@example.test".into(), None, unified_without_scope).unwrap();
+        assert_eq!(
+            upgraded.token.oauth_client_key.as_deref(),
+            Some(modules::oauth::UNIFIED_OAUTH_CLIENT_KEY)
+        );
+        assert!(modules::oauth::scope_has_flexible_api(
+            upgraded.token.granted_scopes.as_deref()
+        ));
     }
 }

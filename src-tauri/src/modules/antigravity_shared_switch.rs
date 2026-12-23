@@ -1,4 +1,5 @@
 use super::antigravity_switch_diagnostics as diag;
+use super::antigravity_switch_rollback::{self, PreSwitchSnapshot, RollbackOutcome};
 use crate::models::Account;
 use crate::modules::{
     self, antigravity_credential, antigravity_legacy_instance, antigravity_paths, instance, process,
@@ -18,9 +19,18 @@ pub(crate) enum SwitchTarget {
     Cli,
 }
 
+pub(crate) struct SharedSwitchOutcome {
+    pub(crate) account: Account,
+    pub(crate) launch_error: Option<String>,
+    pub(crate) launched_desktop_pid: Option<u32>,
+    pub(crate) post_launch_snapshot: Option<PreSwitchSnapshot>,
+}
+
 pub(crate) const DESKTOP_RESTART_REQUIRED: &str = "ANTIGRAVITY_DESKTOP_RESTART_REQUIRED";
 
 pub(crate) const RELOAD_UNCONFIRMED: &str = "ANTIGRAVITY_RELOAD_UNCONFIRMED";
+
+pub(crate) const SWITCH_ROLLED_BACK: &str = "ANTIGRAVITY_SWITCH_ROLLED_BACK";
 
 pub(crate) fn reload_notice() -> String {
     modules::i18n::translate(
@@ -60,7 +70,7 @@ pub(crate) fn switch(
     prefer_reload: bool,
     ide_is_shared: bool,
     launch_proxy: &modules::antigravity_proxy::LaunchProxy,
-) -> Result<(Account, Option<String>), String> {
+) -> Result<SharedSwitchOutcome, String> {
     let ide_is_shared = ide_is_shared || target == SwitchTarget::Ide;
     #[cfg(target_os = "windows")]
     crate::commands::antigravity_legacy_instance::check_main_account_available(&account.id)?;
@@ -107,6 +117,9 @@ pub(crate) fn switch(
     } else {
         Vec::new()
     };
+
+    // Capture the live pre-switch recovery snapshot BEFORE closing clients or touching credentials.
+    let mut pre_switch = PreSwitchSnapshot::capture(account, desktop_is_shared, ide_is_shared);
 
     let mut desktop_restart = DesktopRestart::NotRequested;
     let mut ide_debug_args = Vec::new();
@@ -194,7 +207,11 @@ pub(crate) fn switch(
                 Ok(())
             }
         };
-        sync_ide_profile(ide_profile.as_deref(), account, write_credentials)
+        sync_ide_profile(ide_profile.as_deref(), account, write_credentials)?;
+        if let Some(snapshot) = pre_switch.as_mut() {
+            snapshot.record_written_state();
+        }
+        Ok(())
     })();
     #[cfg(target_os = "macos")]
     let hub_error = hub::restart(stopped_hubs).err();
@@ -203,6 +220,19 @@ pub(crate) fn switch(
     diag::event(format_args!("stage=persist written={} hub_restart_failed={}", written.is_ok(), hub_error.is_some()));
     let switched =
         written.and_then(|()| commit_shared_switch(&account.id, desktop_is_shared, ide_is_shared));
+
+    // If credentials were written but commit_shared_switch failed, roll back credentials,
+    // scope, profile state, and bindings BEFORE relaunching any previously stopped client.
+    if switched.is_err() {
+        if let Some(snapshot) = pre_switch.as_ref() {
+            if let Err(rollback_err) = antigravity_switch_rollback::rollback_if_unchanged(snapshot)
+            {
+                modules::logger::log_warn(&format!(
+                    "[Antigravity] 切号提交失败后回滚凭据失败: {rollback_err}"
+                ));
+            }
+        }
+    }
 
     let mut reload_error = None;
     if switched.is_ok() && target_pid.is_some() {
@@ -218,6 +248,7 @@ pub(crate) fn switch(
         }
     }
     let mut desktop_started = false;
+    let mut launched_desktop_pid = None;
     let desktop_error = desktop_restart.finish(switched.is_ok(), |desktop_debug_args| {
         diag::event(format_args!("stage=launch target=desktop"));
         desktop_started = true;
@@ -226,8 +257,10 @@ pub(crate) fn switch(
             .map(|settings| process::parse_extra_args(&settings.extra_args))
             .unwrap_or_default();
         let args = process::merge_antigravity_restart_debug_args(args, desktop_debug_args);
-        process::start_antigravity_legacy_with_args_proxy("", &args, launch_proxy)
-            .and_then(|pid| antigravity_legacy_instance::update_default_pid(Some(pid)).map(|_| ()))
+        process::start_antigravity_legacy_with_args_proxy("", &args, launch_proxy).and_then(|pid| {
+            launched_desktop_pid = Some(pid);
+            antigravity_legacy_instance::update_default_pid(Some(pid)).map(|_| ())
+        })
     });
     let ide_started = ide_closed || (open_ide && switched.is_ok());
     let ide_error = if ide_started {
@@ -245,22 +278,111 @@ pub(crate) fn switch(
     };
     diag::event(format_args!("stage=launch committed={} desktop_attempted={desktop_started} desktop_error={} ide_attempted={ide_started} ide_error={}",
         switched.is_ok(), desktop_error.is_some(), ide_error.is_some()));
-    if switched.is_ok() && ((desktop_started && desktop_error.is_none()) || (ide_started && ide_error.is_none())) {
-        diag::launched(account);
-    }
-    let errors: Vec<_> = [reload_error, hub_error, desktop_error, ide_error]
+
+    let should_rollback_after_commit = switched.is_ok()
+        && post_commit_failure_requires_rollback(
+            desktop_error.as_deref(),
+            ide_error.as_deref(),
+            reload_error.as_deref(),
+            target_pid.is_some(),
+        );
+    let errors: Vec<_> = [reload_error, hub_error, desktop_error.clone(), ide_error.clone()]
         .into_iter()
         .flatten()
         .collect();
     let launch_error = (!errors.is_empty()).then(|| errors.join("\n"));
+
+    if should_rollback_after_commit {
+        if let Some(snapshot) = pre_switch.as_ref() {
+            if let Some(err) = rollback_on_post_commit_failure(
+                snapshot,
+                &errors,
+                antigravity_switch_rollback::rollback_if_unchanged,
+                |snap| {
+                    antigravity_switch_rollback::emit_rollback_notifications(snap, "launch_failed")
+                },
+            ) {
+                return Err(err);
+            }
+        }
+    }
+
+    if switched.is_ok() && ((desktop_started && desktop_error.is_none()) || (ide_started && ide_error.is_none())) {
+        diag::launched(account);
+    }
     if switched.is_err() && launch_error.is_some() {
         modules::logger::log_warn("[Antigravity] 恢复客户端失败");
     }
+    let switched_account = switched?;
     #[cfg(not(test))]
-    if let Ok(ref acc) = switched {
-        enqueue_orca_sync(acc.id.clone(), acc.email.clone());
+    enqueue_orca_sync(switched_account.id.clone(), switched_account.email.clone());
+
+    let post_launch_snapshot = if desktop_started
+        && desktop_error.is_none()
+        && launch_error.is_none()
+    {
+        pre_switch.filter(|snap| snap.eligible_for_post_launch_watchdog())
+    } else {
+        None
+    };
+
+    Ok(SharedSwitchOutcome {
+        account: switched_account,
+        launch_error,
+        launched_desktop_pid,
+        post_launch_snapshot,
+    })
+}
+
+fn post_commit_failure_requires_rollback(
+    desktop_error: Option<&str>,
+    ide_error: Option<&str>,
+    reload_error: Option<&str>,
+    had_target_pid: bool,
+) -> bool {
+    // `DESKTOP_RESTART_REQUIRED` comes from `DesktopRestart::ProbeFailed`: the old
+    // desktop may still be running untouched and no launch was attempted, so leave
+    // the switched credentials in place for manual restart instead of clobbering.
+    let actual_desktop_launch_failed =
+        desktop_error.is_some_and(|err| err != DESKTOP_RESTART_REQUIRED);
+    actual_desktop_launch_failed
+        || ide_error.is_some()
+        || (had_target_pid && reload_error.is_some())
+}
+
+fn format_rolled_back_launch_error(errors: &[String]) -> String {
+    // Preserve `APP_PATH_NOT_FOUND:*` directly so the UI missing-path recovery
+    // dialog triggers while credentials are already safely restored.
+    if errors.len() == 1 && errors[0].starts_with("APP_PATH_NOT_FOUND:") {
+        return errors[0].clone();
     }
-    Ok((switched?, launch_error))
+    let detail = errors.join("\n");
+    if detail.is_empty() {
+        SWITCH_ROLLED_BACK.to_owned()
+    } else {
+        format!("{SWITCH_ROLLED_BACK}: {detail}")
+    }
+}
+
+fn rollback_on_post_commit_failure(
+    snapshot: &PreSwitchSnapshot,
+    errors: &[String],
+    rollback: impl FnOnce(&PreSwitchSnapshot) -> Result<RollbackOutcome, String>,
+    notify: impl FnOnce(&PreSwitchSnapshot),
+) -> Option<String> {
+    match rollback(snapshot) {
+        Ok(RollbackOutcome::Restored) => {
+            notify(snapshot);
+            Some(format_rolled_back_launch_error(errors))
+        }
+        Ok(RollbackOutcome::SkippedExternalChange | RollbackOutcome::NothingToRestore) => None,
+        Err(rollback_err) => {
+            modules::logger::log_warn(&format!(
+                "[Antigravity] 客户端启动失败后回滚凭据失败: {rollback_err}"
+            ));
+            None
+        }
+    }
 }
 
 fn close_desktop_for_shared_switch(last_pid: Option<u32>) -> Result<Option<Vec<String>>, String> {
@@ -372,6 +494,151 @@ mod tests {
                 Ok(())
             })
             .is_none());
+    }
+
+    #[test]
+    fn post_commit_rollback_triggers_on_launch_or_reload_failure_but_not_probe_failed() {
+        // Real desktop launch failure -> rollback required.
+        assert!(post_commit_failure_requires_rollback(
+            Some("spawn failed"),
+            None,
+            None,
+            false
+        ));
+        // Real IDE launch failure -> rollback required.
+        assert!(post_commit_failure_requires_rollback(
+            None,
+            Some("ide spawn failed"),
+            None,
+            false
+        ));
+        // Reload unconfirmed with target_pid -> rollback required.
+        assert!(post_commit_failure_requires_rollback(
+            None,
+            None,
+            Some(RELOAD_UNCONFIRMED),
+            true
+        ));
+        // ProbeFailed (`DESKTOP_RESTART_REQUIRED`) -> do NOT rollback untouched session!
+        assert!(!post_commit_failure_requires_rollback(
+            Some(DESKTOP_RESTART_REQUIRED),
+            None,
+            None,
+            false
+        ));
+        // Clean success -> no rollback.
+        assert!(!post_commit_failure_requires_rollback(
+            None,
+            None,
+            None,
+            false
+        ));
+    }
+
+    #[test]
+    fn rolled_back_launch_error_preserves_missing_app_path_and_wraps_other_failures() {
+        assert_eq!(
+            format_rolled_back_launch_error(&["APP_PATH_NOT_FOUND:antigravity_legacy".into()]),
+            "APP_PATH_NOT_FOUND:antigravity_legacy"
+        );
+        assert_eq!(
+            format_rolled_back_launch_error(&["failed to start process".into()]),
+            "ANTIGRAVITY_SWITCH_ROLLED_BACK: failed to start process"
+        );
+    }
+
+    #[test]
+    fn launch_failure_executes_synchronous_cas_rollback_automatically() {
+        let dir = tempfile::tempdir().unwrap();
+        let gemini_dir = dir.path().join("gemini");
+        let profile_dir = dir.path().join("profile");
+        std::fs::create_dir_all(&gemini_dir).unwrap();
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        let prev_secret = r#"{"token":{"refresh_token":"rt-prev"},"unified":true}"#;
+        let written_secret = r#"{"token":{"refresh_token":"rt-target"},"unified":true}"#;
+        let snapshot = PreSwitchSnapshot {
+            run_id: Some(99),
+            target_account_id: "acc-target".into(),
+            target_email: "target@example.test".into(),
+            target_unified: true,
+            desktop_is_shared: true,
+            ide_is_shared: false,
+            previous_current_account_id: Some("acc-prev".into()),
+            previous_current_account_email: Some("prev@example.test".into()),
+            previous_desktop_default: None,
+            previous_ide_default: None,
+            gemini_dir,
+            profile_dir: Some(profile_dir.clone()),
+            file_only_before: false,
+            unified_route_before: true,
+            previous_unified_keychain: Some(prev_secret.into()),
+            previous_legacy_keychain: None,
+            previous_files: Vec::new(),
+            credential_user_scope_path: Some(profile_dir.join("credential-user-scope")),
+            previous_credential_user_scope: Some("u-prev".into()),
+            app_storage_existed: false,
+            previous_app_storage_last_login_username: None,
+            written_target: Some(antigravity_switch_rollback::ActiveCredentialTarget::UnifiedKeychain),
+            written_payload_sha256: antigravity_credential::normalized_secret_sha256(written_secret),
+            written_files: Vec::new(),
+            scope_removed_before_launch: true,
+            captured_at_unix: 1_800_000_000,
+        };
+
+        let keychain = std::cell::RefCell::new(Some(written_secret.to_string()));
+        let notified = std::cell::Cell::new(false);
+        let account_restored = std::cell::Cell::new(false);
+        let err = rollback_on_post_commit_failure(
+            &snapshot,
+            &["spawn desktop failed".into()],
+            |snap| {
+                antigravity_switch_rollback::rollback_if_unchanged_with(
+                    snap,
+                    |_| Ok(keychain.borrow().clone()),
+                    |_, value| {
+                        *keychain.borrow_mut() = Some(value.to_string());
+                        Ok(())
+                    },
+                    |_| {
+                        account_restored.set(true);
+                        Ok(())
+                    },
+                )
+            },
+            |_| notified.set(true),
+        );
+        assert_eq!(
+            err.as_deref(),
+            Some("ANTIGRAVITY_SWITCH_ROLLED_BACK: spawn desktop failed")
+        );
+        assert!(notified.get());
+        assert!(account_restored.get());
+        assert_eq!(keychain.borrow().as_deref(), Some(prev_secret));
+        assert_eq!(
+            std::fs::read_to_string(profile_dir.join("credential-user-scope")).unwrap(),
+            "u-prev"
+        );
+
+        // When external login changed credentials before launch failure finished, rollback skips cleanly.
+        let external = r#"{"token":{"refresh_token":"rt-external"},"unified":true}"#;
+        let keychain2 = std::cell::RefCell::new(Some(external.to_string()));
+        let notified2 = std::cell::Cell::new(false);
+        let err2 = rollback_on_post_commit_failure(
+            &snapshot,
+            &["spawn desktop failed".into()],
+            |snap| {
+                antigravity_switch_rollback::rollback_if_unchanged_with(
+                    snap,
+                    |_| Ok(keychain2.borrow().clone()),
+                    |_, _| panic!("must not overwrite external login"),
+                    |_| panic!("must not restore account on external login"),
+                )
+            },
+            |_| notified2.set(true),
+        );
+        assert!(err2.is_none());
+        assert!(!notified2.get());
+        assert_eq!(keychain2.borrow().as_deref(), Some(external));
     }
 }
 

@@ -63,19 +63,35 @@ async fn perform_desktop_switch_inner(
     // Version probes, process control, credential access and disk writes must not
     // occupy a Tokio runtime thread. The blocking worker owns the single-flight
     // permit, so dropping a caller cannot start a competing credential write.
-    let (account, launch_error, permit) = ag_diag::blocking(move || {
-        let (account, launch_error) = modules::antigravity_shared_switch::switch(
-            &account,
-            modules::antigravity_shared_switch::SwitchTarget::Desktop,
-            launch_on_switch,
-            reload,
-            shared_ide,
-            &launch_proxy,
-        )?;
-        Ok::<_, String>((account, launch_error, permit))
-    })
-    .await
-    .map_err(|error| format!("Antigravity 桌面切号任务失败: {}", error))??;
+    let (account, launch_error, launched_desktop_pid, post_launch_snapshot, permit) =
+        ag_diag::blocking(move || {
+            let outcome = modules::antigravity_shared_switch::switch(
+                &account,
+                modules::antigravity_shared_switch::SwitchTarget::Desktop,
+                launch_on_switch,
+                reload,
+                shared_ide,
+                &launch_proxy,
+            )?;
+            Ok::<_, String>((
+                outcome.account,
+                outcome.launch_error,
+                outcome.launched_desktop_pid,
+                outcome.post_launch_snapshot,
+                permit,
+            ))
+        })
+        .await
+        .map_err(|error| format!("Antigravity 桌面切号任务失败: {}", error))??;
+
+    if launch_on_switch && launch_error.is_none() {
+        if let Some(snapshot) = post_launch_snapshot {
+            modules::antigravity_switch_rollback::spawn_post_launch_login_watchdog(
+                snapshot,
+                launched_desktop_pid,
+            );
+        }
+    }
 
     modules::websocket::broadcast_account_switched(&account.id, &account.email);
     #[cfg(target_os = "windows")]
