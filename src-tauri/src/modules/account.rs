@@ -951,6 +951,7 @@ pub fn upsert_account(
             account.select_login(next_token.is_unified_oauth());
         } else {
             account.alternate_login = None;
+            account.direct_quota = false;
         }
         if next_token.project_id.is_none() {
             next_token.project_id = account.token.project_id.clone();
@@ -1142,7 +1143,8 @@ pub fn update_account_quota(queried: &Account, quota: QuotaData) -> Result<(), S
     if !same_oauth_credentials(&account.token, &queried.token) {
         return Err("Antigravity OAuth credentials changed during quota refresh".to_owned());
     }
-    if quota_check_is_newer(&account, queried.agy_quota_check.as_ref())
+    if account.direct_quota != queried.direct_quota
+        || quota_check_is_newer(&account, queried.agy_quota_check.as_ref())
         || account
             .quota
             .as_ref()
@@ -1196,6 +1198,10 @@ fn save_account_quota_inner(
 ) -> Result<Account, String> {
     use modules::platform_quota_history::{self, Platform};
 
+    if quota_policy::retain_unsupported_snapshot(account.quota.as_mut(), &quota) {
+        save_account(&account)?;
+        return Ok(account);
+    }
     let history = platform_quota_history::antigravity_metrics(&quota);
     let observed_at = quota.last_updated.saturating_mul(1000);
     modules::quota::preserve_failed_quota_summary(&mut quota, account.quota.as_ref());
@@ -1244,7 +1250,7 @@ fn save_account_quota_inner(
     }
     account.update_quota(quota);
     if clear_quota_error {
-        account.quota_error = None;
+        clear_official_rpc_stale_errors(&mut account);
     }
     account.usage_updated_at = Some(chrono::Utc::now().timestamp());
     save_account(&account)?;
@@ -1262,6 +1268,17 @@ fn save_account_quota_inner(
         let _ = modules::quota_cache::write_quota_cache("authorized", &account.email, quota);
     }
     Ok(account)
+}
+
+fn clear_official_rpc_stale_errors(account: &mut Account) {
+    account.quota_error = None;
+    if account
+        .agy_quota_check
+        .as_ref()
+        .is_some_and(|check| check.error.is_some())
+    {
+        account.agy_quota_check = None;
+    }
 }
 
 pub(super) async fn refresh_account_quota_in_background(account_id: String) -> Result<(), String> {
@@ -1313,6 +1330,7 @@ fn save_quota_after_wakeup(queried: &Account, quota: QuotaData) -> Result<(), St
         || latest.storage_generation != queried.storage_generation
         || !same_oauth_credentials(&latest.token, &queried.token)
         || latest.token.project_id != queried.token.project_id
+        || latest.direct_quota != queried.direct_quota
         || quota_check_is_newer(&latest, queried.agy_quota_check.as_ref())
         || latest.quota.as_ref().is_some_and(|stored| stored.last_updated > quota.last_updated)
     {
@@ -2782,7 +2800,7 @@ fn merge_quota_refresh_state_blocking(
             "Antigravity OAuth credentials changed during quota refresh".to_owned(),
         ));
     }
-    if quota_check_is_newer(&latest, finished_check.as_ref()) {
+    if latest.direct_quota != account.direct_quota || quota_check_is_newer(&latest, finished_check.as_ref()) {
         return Err(AppError::Account("ANTIGRAVITY_QUOTA_REFRESH_SUPERSEDED".into()));
     }
     if latest.token.project_id != expected_token.project_id {
@@ -2804,6 +2822,8 @@ fn merge_quota_refresh_state_blocking(
     Ok(())
 }
 
+#[path = "antigravity_direct_quota.rs"]
+mod direct_quota;
 #[path = "account_quota_policy.rs"]
 mod quota_policy;
 
@@ -2846,7 +2866,11 @@ pub async fn fetch_quota_with_fresh_token(
     let launch_proxy = modules::antigravity_proxy::launch_proxy(&account.id)
         .await
         .map_err(crate::error::AppError::Account)?;
-    let result = modules::antigravity_cli_quota::fetch(account, &launch_proxy).await;
+    let result = if account.direct_quota {
+        direct_quota::fetch(account, &launch_proxy).await
+    } else {
+        modules::antigravity_cli_quota::fetch(account, &launch_proxy).await
+    };
     quota_policy::finish(account, started_at, result, merge_quota_refresh_state).await
 }
 
@@ -3520,6 +3544,56 @@ mod new_antigravity_model_tests {
             normalize_model_for_group_match("gemini-4-helium-high"),
             "gemini-4-helium"
         );
+    }
+}
+
+#[cfg(test)]
+mod official_rpc_error_cleanup_tests {
+    use super::clear_official_rpc_stale_errors;
+    use crate::models::{
+        account::{AgyQuotaCheck, AgyQuotaError, QuotaErrorInfo},
+        Account, TokenData,
+    };
+
+    #[test]
+    fn valid_official_rpc_clears_quota_error_and_stale_agy_quota_check_error() {
+        let mut account = Account::new(
+            "official-rpc-test".into(),
+            "rpc@example.invalid".into(),
+            TokenData::new("a".into(), "r".into(), 3600, None, None, None),
+        );
+        account.quota_error = Some(QuotaErrorInfo {
+            code: None,
+            message: "ANTIGRAVITY_QUOTA_CLI_TIMEOUT".into(),
+            reason: Some("ANTIGRAVITY_QUOTA_CLI_TIMEOUT".into()),
+            validation_url: None,
+            timestamp: 100,
+        });
+        account.agy_quota_check = Some(AgyQuotaCheck {
+            started_at: 100,
+            error: Some(AgyQuotaError {
+                reason: "ANTIGRAVITY_QUOTA_CLI_TIMEOUT".into(),
+                detail: Some("timed out".into()),
+                validation_url: None,
+                appeal_url: None,
+                exit_code: None,
+                cli: None,
+            }),
+            fallback_succeeded: false,
+        });
+
+        clear_official_rpc_stale_errors(&mut account);
+        assert!(account.quota_error.is_none());
+        assert!(account.agy_quota_check.is_none());
+
+        // A clean agy_quota_check without error is preserved.
+        account.agy_quota_check = Some(AgyQuotaCheck {
+            started_at: 200,
+            error: None,
+            fallback_succeeded: false,
+        });
+        clear_official_rpc_stale_errors(&mut account);
+        assert!(account.agy_quota_check.is_some());
     }
 }
 
