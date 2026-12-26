@@ -836,7 +836,8 @@
         "empty": "匯入內容為空。",
         "sizeLimit": "匯入檔案不能超過 {{limit}} MiB。",
         "countLimit": "每次最多匯入 {{count}} 個帳號。",
-        "itemFailed": "第 {{index}} 筆：{{error}}"
+        "itemFailed": "第 {{index}} 筆：{{error}}",
+        "invalidJsonAt": "JSON 格式無效，請檢查第 {{line}} 行第 {{column}} 欄。"
       },
       "externalImport": {
         "bundleInvalidJson": "匯入包不是有效 JSON",
@@ -1122,7 +1123,17 @@
       "failed": "操作未完成，已保留最近狀態，請重試。",
       "loginAttempt": "尚未確認帳號的登入",
       "removed": "已移除的本機帳號"
-    }
+    },
+    "scrollHorizontally": "左右捲動顯示更多",
+    "accountExport": {
+      "summary": "已選 {{total}} 個，匯出 {{exported}} 個，排除 {{excluded}} 個，讀取失敗 {{failed}} 個",
+      "retry": "重試失敗項目",
+      "unreadable": "無法讀取這些帳號，匯出檔只包含成功項目",
+      "excluded": "以下帳號類型不支援匯出",
+      "retryFailed": "重試失敗，已保留先前讀取的帳號。",
+      "incomplete": "有 {{count}} 個帳號無法讀取，匯出不完整。"
+    },
+    "accountDeletePending": "已刪除 {{count}} 個帳號，暫存檔尚未清除。{{error}}"
   },
   "geminiDesktop": {
     "title": "Gemini 桌面版",
@@ -2670,6 +2681,7 @@
       "desc": "沒有找到符合篩選條件的帳號"
     },
     "view": {
+      "saveFailed": "已切換檢視方式，但無法儲存。請重新選取以重試。",
       "compact": "緊湊檢視",
       "list": "列表檢視",
       "grid": "卡片檢視"
@@ -3491,6 +3503,12 @@
       }
     },
     "quotaHistory": {
+      "zoomIn": "放大",
+      "zoomOut": "縮小",
+      "spendable": "扣除建議保留量後可用",
+      "nextRise": "下次回補",
+      "dailyCapacity": "預估每日額度（每週上限 ÷ 7）",
+      "observedDay": "24 小時記錄用量",
       "projection": "按週期不變、無新增消耗、到期不續訂估算",
       "pool": "帳號池總覽",
       "reserve": "建議每週保留量",
@@ -3551,7 +3569,9 @@
       "intervalInvalid": "請輸入 1 到 1440 的整數。",
       "empty": "這段期間沒有額度樣本。",
       "readFailed": "無法讀取額度歷史。",
-      "noAccount": "新增 Codex 訂閱帳號後即可查看額度歷史。"
+      "noAccount": "新增 Codex 訂閱帳號後即可查看額度歷史。",
+      "included": "計入目前時段的 Codex 帳號",
+      "incomplete": "本週期共 {{total}} 個帳號，無法讀取其中 {{failed}} 個的歷程。暫不顯示總計。"
     },
     "quotaRecovery": {
       "title": "額度恢復提醒",
@@ -3570,6 +3590,10 @@
       "default": "預設規則",
       "plan": "方案類型",
       "expiry": "最早到期",
+      "resetCredit": "可用重置卡",
+      "resetCreditWithFirst": "有可用重置卡優先",
+      "resetCreditWithoutFirst": "無可用重置卡優先",
+      "resetCreditHint": "已過期或已使用的卡不計入；排序與切號本身不會使用卡。",
       "hint": "依序比較可用帳號。優先比較短週期餘額，僅有每週額度時使用週餘額。同分時優先選擇最久未使用的帳號。",
       "limits": "自動切換門檻",
       "global": "沿用全域",
@@ -3727,6 +3751,8 @@
       "sessionResume": {
         "quotaResume": "帳號池額度恢復後續跑（24 小時內，保持桌面端執行）",
         "waitSeconds": "等待每個工作階段就緒的最長時間（秒）",
+        "quotaRecovery": "原帳號額度恢復後接續執行",
+        "quotaRecoveryHint": "Cockpit 重新整理額度時，會記錄這個工作階段正在執行的輪次。若該輪因額度用盡而失敗，當原帳號可在原工作區再次執行時，Cockpit 會傳送一次接續提示。僅適用於由 Cockpit 啟動的桌面工作階段。",
         "allRunning": "停止前所有正在執行的工作階段",
         "allRunningHint": "僅適用於桌面執行個體。先等待 Codex 自行復原，再對仍因本次停止而中斷的工作階段各傳送一次下方提示詞。",
         "title": "接續工作階段",
@@ -3769,7 +3795,9 @@
           "commandMac": "macOS：pkill -9 -f“CODEX_HOME=<dir>”",
           "commandWin": "Windows: taskkill /F /PID <pid>（匹配 CODEX_HOME）"
         }
-      }
+      },
+      "followingLocal": "預設執行個體跟隨",
+      "localSignIn": "本機 Codex 目前登入"
     },
     "refreshSuccess": "配額已重新整理",
     "refreshFailed": "配額重新整理失敗：{{error}}",
@@ -4308,6 +4336,7 @@
       "accountPoolHealth": {
         "title": "帳號狀態",
         "allAvailable": "全部可用 {{count}}",
+        "unconfirmed": "待確認 {{count}}",
         "availableRatio": "可用 {{available}}/{{total}}",
         "issueSummary": "異常 {{abnormal}} · 冷卻 {{cooldown}}",
         "detail": "可用 {{available}}/{{total}}，異常 {{abnormal}}，冷卻 {{cooldown}}，缺失 {{missing}}，鑑權 {{authError}}，額度 {{quotaLimited}}",
@@ -4317,6 +4346,7 @@
         "dialog": {
           "title": "帳號異常",
           "description": "顯示帳號池與帳號異常；只有明確歸屬帳號的故障才提供對應操作。",
+          "unconfirmedDetail": "有 {{count}} 個帳號尚未取得最新帳號或配額資訊，暫不計入可用或異常數量。",
           "noIssues": "目前沒有待顯示的異常",
           "unscopedApiKey": "目前 API Key",
           "poolUnavailable": "帳號池無可用帳號",
@@ -4612,7 +4642,8 @@
       "resetCreditExpiryMinutes": "{{minutes}}分",
       "resetCreditExpiryExpired": "已到期 · 查看詳情",
       "resetCreditExpiryUrgent": "將到期 {{time}} · {{duration}}",
-      "resetCreditExpiryNormal": "到期 {{time}} · {{duration}}"
+      "resetCreditExpiryNormal": "到期 {{time}} · {{duration}}",
+      "resetCreditReported": "伺服器回報有 {{count}} 張，目前明細中沒有可用的卡片。"
     },
     "quotaError": {
       "badge": "配額異常",
@@ -5639,6 +5670,13 @@
         "customMoveUp": "上移",
         "customMoveDown": "下移",
         "customReset": "重設自訂順序"
+      },
+      "responsesTools": {
+        "title": "Responses 工具能力",
+        "auto": "自動偵測",
+        "search": "工具搜尋",
+        "code_mode_only": "搜尋與程式碼模式",
+        "hint": "預設依上游宣告判斷。請僅在上游支援時手動啟用。程式碼模式僅適用於具備此模式的模型。"
       },
       "websockets": {
         "title": "允許 Codex 使用 Responses WebSocket",
@@ -7627,7 +7665,9 @@
       "legacyReasonQuota": "低額度使用",
       "legacyReasonManual": "手動重設",
       "legacyReasonCheck": "背景檢查"
-    }
+    },
+    "standaloneSwitchRequiresDesktop": "這個帳號需要 Cockpit Tools 桌面版寫入執行個體設定，請先啟動桌面版。",
+    "standaloneProfileMismatch": "終端機與桌面版的預設 Codex 目錄不同，請在目標執行個體切換帳號。"
   },
   "githubCopilot": {
     "title": "GitHub Copilot 帳號管理",
@@ -7744,7 +7784,12 @@
     "switchTo": "切換至此帳號",
     "noRecommendation": "暫無更佳推薦",
     "noData": "暫無資料",
-    "viewAllAccounts": "查看所有帳號"
+    "viewAllAccounts": "查看所有帳號",
+    "serviceMembers": "成員",
+    "readUnavailable": "暫時無法讀取帳號",
+    "readFailed": "{{names}} 讀取失敗，已保留現有資料",
+    "readSlow": "仍在讀取 {{names}}，現有資料可能不是最新的",
+    "readWaiting": "{{names}} 正在等候讀取"
   },
   "error": {
     "fileCorrupted": {
@@ -9148,6 +9193,16 @@
     "nativeCodex": {
       "enterpriseUnsupported": "首版尚無法嚴格綁定企業租用戶，僅支援個人 WorkBuddy 來源。",
       "sourceUnavailable": "此 WorkBuddy 來源無法使用，請檢查登入狀態。不會嘗試其他帳號。"
+    },
+    "sort": {
+      "activationFailed": "無法儲存是否啟用自訂排序。",
+      "orderFailed": "無法儲存帳號順序。"
+    },
+    "recovery": {
+      "conflicts": "WorkBuddy 已保留 {{count}} 處較新的變更。復原紀錄存放於 {{path}}。",
+      "failed": "WorkBuddy 工作階段復原失敗。{{error}}",
+      "loginChanged": "WorkBuddy 登入狀態已變更，已保留最新狀態。請再試一次。",
+      "loginUnavailable": "無法讀取 WorkBuddy 登入資訊。"
     }
   },
   "minimaxCode": {
@@ -9628,7 +9683,9 @@
     "invalidCode": "無效金鑰",
     "copyCode": "複製驗證碼",
     "copied": "已複製",
-    "refreshIn": "{{time}}秒"
+    "refreshIn": "{{time}}秒",
+    "show": "顯示目前帳號和驗證碼",
+    "hide": "隱藏目前帳號和驗證碼"
   },
   "relay": {
     "pageTitle": "專屬中轉站",
@@ -9933,6 +9990,12 @@
     }
   },
   "claude": {
+    "loginIp": {
+      "check": "查看出口 IP",
+      "recheck": "重新檢測",
+      "scope": "點選後向 claude.ai（Cloudflare）查詢，不傳送帳號資訊、Cookie 或授權憑證。結果僅代表本次檢測，登入時的出口可能不同。",
+      "failed": "無法檢測出口 IP。可重試或直接登入。"
+    },
     "officialCliLogin": {
       "tab": "Claude Code 登入",
       "description": "官方 Claude Code 會從終端機開啟瀏覽器並完成登入。完成後可在此查看狀態。",
@@ -10537,6 +10600,8 @@
       "function": "函式工具",
       "custom": "自訂工具",
       "namespace": "工具命名空間",
+      "code_mode_only": "搜尋與程式碼模式",
+      "responses_tool_search": "Responses · 工具搜尋",
       "tool_search_client": "用戶端工具搜尋",
       "tool_search": "託管工具搜尋",
       "web_search": "網頁搜尋",
@@ -10841,7 +10906,7 @@
         "windowDrop": "視窗內扣減"
       },
       "smart": {
-        "subtitle": "自動結合近期配額扣減與本機消耗，直接推算 Pro / Ultra 單號 100% 週額度等價 API 價格與 Gemini 4 Neon 等效 Token，無須手動切換週期。",
+        "subtitle": "依{{range}}的配額扣減與本機用量，估算 Pro / Ultra 單一帳號整週配額相當的 API 費用及 Gemini 4 Neon 權杖數。",
         "tierCardTitle": "{{tier}} 週額度等效估算",
         "accountCountShort": "{{count}} 個帳號",
         "carpoolBadge": "共享 / 家庭組",
@@ -10854,7 +10919,7 @@
         "neonWeeklyTokens": "Gemini 4 Neon 等效 Token（100% 週）",
         "neonH5Inline": "5h {{h5}} · 加權 {{rate}}/1M",
         "neonRateOnly": "加權單價 {{rate}}/1M",
-        "cacheBasis": "實測快取命中 {{pct}}% · 依近 {{days}} 天自動校準",
+        "cacheBasis": "{{range}} · 實測快取命中率 {{pct}}%",
         "remainingNeon": "目前方案預估剩餘：{{tokens}} Neon",
         "carpoolSectionTitle": "Ultra 共享池 · 本機已用額度",
         "carpoolSectionHint": "依本機實際歸屬消費拆分，清楚區分本機用量與共享池總消耗",
@@ -11206,6 +11271,26 @@
     }
   },
   "antigravity": {
+    "apiService": {
+      "entry": "API 服務",
+      "title": "Antigravity API 服務",
+      "description": "使用現有原生閘道和獨立金鑰。金鑰只能在本機存取 Antigravity ACP 模型，請使用支援 OpenAI Responses 通訊協定的用戶端。",
+      "gatewayRequired": "請先啟動共用原生閘道。此視窗不會啟動或修改閘道。",
+      "localhostRequired": "共用閘道允許區域網路存取時，此金鑰無法使用。",
+      "noModels": "沒有可用的 Antigravity 模型。請在共用閘道新增 Antigravity ACP 帳號並更新模型清單。",
+      "exampleModel": "模型範例：",
+      "copyUrl": "複製基礎 URL",
+      "copyKey": "複製 Antigravity 金鑰",
+      "copied": "已複製。",
+      "copyFailed": "無法複製到剪貼簿。",
+      "failed": "無法讀取或更新 Antigravity API 服務設定。",
+      "openGateway": "開啟共用閘道",
+      "retry": "重試",
+      "create": "建立 Antigravity 金鑰",
+      "revoke": "撤銷金鑰",
+      "confirmRevoke": "確認撤銷",
+      "revokeNotice": "使用此金鑰的新請求將遭拒絕，其他閘道金鑰不受影響。"
+    },
     "ssh": {
       "description": "切換 Antigravity 帳號時，自動同步到已選取且已連線的 SSH 主機。",
       "configured": "已設定 {{count}} 台 SSH 主機",
@@ -11503,7 +11588,8 @@
       "onlineHint": "搜尋詞會送至 skills.sh。瀏覽和匯入公開儲存庫會存取 GitHub。",
       "pauseNote": "停用時，Cockpit 會將設定保留在本機並從用戶端移出，啟用時還原。",
       "libraryNote": "設定和憑證儲存在本機庫。勾選平台只會新增或啟用，不會取代現有設定。",
-      "syncNote": "同步會寫入指令、參數、環境變數或請求標頭中的憑證。用戶端可能需要重新啟動。"
+      "syncNote": "同步會寫入指令、參數、環境變數或請求標頭中的憑證。用戶端可能需要重新啟動。",
+      "diffFilter": "差異"
     }
   },
   "accountGuide": {
@@ -11617,7 +11703,8 @@
     "fieldKeyPath": "私鑰路徑",
     "fieldCodexHome": "遠端 Codex 目錄",
     "fieldClaudeHome": "遠端 Claude Code 目錄",
-    "fieldAntigravityHome": "遠端 Antigravity 憑證目錄"
+    "fieldAntigravityHome": "遠端 Antigravity 憑證目錄",
+    "targetChanged": "目標環境已變更，請在目前環境重新選取帳號。"
   },
   "codexProxy": {
     "allNodesTab": "全部節點",

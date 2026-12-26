@@ -7,6 +7,7 @@ import {
   type ProxyCatalogSource,
   type ProxyTunBypassMode,
 } from '../../services/codexProxyCatalogService';
+import { Switch } from '../ui/Switch';
 import '../../styles/pages/codex-proxy-tun.css';
 
 const SOURCE_TUN_OPTIONS: readonly { value: '' | ProxyTunBypassMode; labelKey: string; fallback: string }[] = [
@@ -72,9 +73,8 @@ export function CodexProxyResourceNetwork({ source, disabled, saving, onSave }: 
   }}>
     <div className="codex-resource-network-row">
       <label htmlFor={`${id}-dns`}>{t('codex.proxy.catalog.dnsOverride')}</label>
-      <button id={`${id}-dns`} type="button" className="btn codex-resource-network-switch" role="switch"
-        aria-checked={value.doh} disabled={disabled}
-        onClick={() => { setError(''); setDraft({ ...value, doh: !value.doh }); }}><span /></button>
+      <Switch id={`${id}-dns`} checked={value.doh} disabled={disabled}
+        onChange={(event) => { setError(''); setDraft({ ...value, doh: event.target.checked }); }} />
     </div>
     {value.doh && <div className="codex-resource-network-servers">
       <label htmlFor={`${id}-servers`}>{t('codex.proxy.catalog.dnsServers')}</label>
@@ -87,13 +87,12 @@ export function CodexProxyResourceNetwork({ source, disabled, saving, onSave }: 
     </div>}
     <div className="codex-resource-network-row">
       <label htmlFor={`${id}-ipv6`}>{t('codex.proxy.catalog.ipv6')}</label>
-      <button id={`${id}-ipv6`} type="button" className="btn codex-resource-network-switch" role="switch"
-        aria-checked={ipv6} disabled={disabled}
-        onClick={() => {
-          const enabled = !ipv6;
+      <Switch id={`${id}-ipv6`} checked={ipv6} disabled={disabled}
+        onChange={(event) => {
+          const enabled = event.target.checked;
           setError('');
           setDraft({ ...value, ipv6: enabled === savedIpv6 ? saved.ipv6 : enabled });
-        }}><span /></button>
+        }} />
     </div>
     <div className="codex-resource-network-tun">
       <span id={`${id}-tun-label`} className="codex-resource-network-tun-label">

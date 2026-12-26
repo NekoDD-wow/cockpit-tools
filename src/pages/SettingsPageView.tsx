@@ -1,3 +1,4 @@
+import { ReleaseMarkdown } from '../components/ReleaseMarkdown';
 import { openProxyManagement } from '../utils/proxyManagementNavigation';
 import { SingleSelectFilterDropdown } from '../components/SingleSelectFilterDropdown';
 import { useEffect, useState } from 'react';
@@ -17,6 +18,7 @@ import { SettingsAppearancePanel } from "./settings/SettingsAppearancePanel";
 import { SettingsPlatformsPanel } from "./settings/SettingsPlatformsPanel";
 import { DataDirectorySetting } from "./settings/DataDirectorySetting";
 import type { PlatformId } from "../types/platform";
+import { Switch } from '../components/ui/Switch';
 
 
 export type SettingsPageViewProps = ReturnType<typeof useSettingsPageController>;
@@ -57,8 +59,6 @@ export function SettingsPageView(props: SettingsPageViewProps) {
     releaseHistoryItems,
     releaseHistoryLoading,
     releaseHistoryOpen,
-    releaseHistorySections,
-    renderReleaseHistoryLine,
     reportActualPort,
     reportDefaultPort,
     reportEnabled,
@@ -195,14 +195,10 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                   <div className="row-desc">{t('settings.network.wsServiceDesc')}</div>
                 </div>
                 <div className="row-control">
-                  <label className="switch">
-                    <input 
-                      type="checkbox" 
-                      checked={wsEnabled} 
-                      onChange={(e) => setWsEnabled(e.target.checked)} 
-                    />
-                    <span className="slider"></span>
-                  </label>
+                  <Switch
+                    checked={wsEnabled}
+                    onChange={(e) => setWsEnabled(e.target.checked)}
+                  />
                 </div>
               </div>
 
@@ -263,15 +259,11 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                   <div className="row-desc">{t('settings.network.reportServiceDesc')}</div>
                 </div>
                 <div className="row-control">
-                  <label className="switch">
-                    <input
-                      type="checkbox"
-                      checked={reportEnabled}
-                      disabled={networkSaving}
-                      onChange={(e) => setReportEnabled(e.target.checked)}
-                    />
-                    <span className="slider"></span>
-                  </label>
+                  <Switch
+                    checked={reportEnabled}
+                    disabled={networkSaving}
+                    onChange={(e) => setReportEnabled(e.target.checked)}
+                  />
                 </div>
               </div>
 
@@ -403,14 +395,10 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                   </div>
                 </div>
                 <div className="row-control">
-                  <label className="switch">
-                    <input
-                      type="checkbox"
-                      checked={externalNetworkEnabled}
-                      onChange={(e) => setExternalNetworkEnabled(e.target.checked)}
-                    />
-                    <span className="slider"></span>
-                  </label>
+                  <Switch
+                    checked={externalNetworkEnabled}
+                    onChange={(e) => setExternalNetworkEnabled(e.target.checked)}
+                  />
                 </div>
               </div>
 
@@ -781,26 +769,7 @@ export function SettingsPageView(props: SettingsPageViewProps) {
                         </button>
                       </div>
                     </div>
-                    <div className="settings-release-history-sections">
-                      {releaseHistorySections.map((section) => {
-                        const lines = item[section.key];
-                        if (!Array.isArray(lines) || lines.length === 0) {
-                          return null;
-                        }
-                        return (
-                          <section key={`${item.version}-${section.key}`} className="settings-release-history-section">
-                            <h3>{section.label}</h3>
-                            <ul>
-                              {lines.map((line, index) => (
-                                <li key={`${item.version}-${section.key}-${index}`}>
-                                  {renderReleaseHistoryLine(line)}
-                                </li>
-                              ))}
-                            </ul>
-                          </section>
-                        );
-                      })}
-                    </div>
+                    <ReleaseMarkdown markdown={item.markdown} />
                   </article>
                 ))}
             </div>

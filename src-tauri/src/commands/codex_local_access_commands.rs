@@ -5,6 +5,11 @@
 // `commands::codex::<command>`，确保 Tauri command 和内部 Rust 调用路径保持兼容。
 
 #[tauri::command]
+pub async fn codex_local_access_get_overview() -> Result<codex_local_access::CodexServiceOverview, String> {
+    codex_local_access::get_service_overview().await
+}
+
+#[tauri::command]
 pub async fn codex_local_access_get_state() -> Result<CodexLocalAccessState, String> {
     codex_local_access::get_local_access_state().await
 }
@@ -499,6 +504,13 @@ pub async fn codex_local_access_update_client_base_url_host(
     client_base_url_host: CodexLocalAccessClientBaseUrlHost,
 ) -> Result<CodexLocalAccessState, String> {
     codex_local_access::update_local_access_client_base_url_host(client_base_url_host).await
+}
+
+#[tauri::command]
+pub(crate) async fn antigravity_api_service(
+    action: codex_local_access::AntigravityApiKeyAction,
+) -> Result<codex_local_access::AntigravityApiServiceState, String> {
+    codex_local_access::antigravity_api_service(action).await
 }
 
 #[tauri::command]

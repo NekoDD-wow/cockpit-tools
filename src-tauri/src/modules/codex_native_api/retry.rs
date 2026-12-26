@@ -119,6 +119,9 @@ pub(super) fn stream_bootstrap_can_retry(
 }
 
 fn responses_upstream_supports_search(route: &Route) -> bool {
+    if let Some(declared) = route.client_tool_search {
+        return declared;
+    }
     let Some(value) = route
         .headers
         .get("authorization")
@@ -1473,12 +1476,16 @@ pub(super) fn can_switch_account(prepared: &Prepared) -> bool {
     if prepared.request.capability_fallback_from.is_some() {
         return false;
     }
-    if prepared.rebuild_plan.is_some()
-        && prepared.raw_chat.is_none()
-        && prepared.image_route_request.is_none()
-        && prepared.route.wire_api == WireApi::Responses
+    if let Some(plan) = prepared
+        .rebuild_plan
+        .as_ref()
+        .filter(|_| prepared.raw_chat.is_none() && prepared.image_route_request.is_none())
     {
-        return true;
+        if prepared.route.wire_api == WireApi::Responses
+            || !super::capabilities::encrypted(&plan.body)
+        {
+            return true;
+        }
     }
     prepared.request.preferred_account_id.is_none()
         && prepared

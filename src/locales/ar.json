@@ -831,7 +831,8 @@
         "empty": "بيانات الاستيراد فارغة.",
         "sizeLimit": "يجب ألا يتجاوز الملف {{limit}} MiB.",
         "countLimit": "يمكن استيراد {{count}} حساب كحد أقصى في المرة الواحدة.",
-        "itemFailed": "العنصر {{index}}: {{error}}"
+        "itemFailed": "العنصر {{index}}: {{error}}",
+        "invalidJsonAt": "تنسيق JSON غير صالح. تحقّق من السطر {{line}} والعمود {{column}}."
       },
       "externalImport": {
         "bundleInvalidJson": "حزمة الاستيراد ليست JSON صالحا",
@@ -1122,7 +1123,17 @@
       "failed": "تعذر إتمام العملية. تم الاحتفاظ بآخر حالة معروفة. أعد المحاولة.",
       "loginAttempt": "محاولة دخول لحساب غير محدد",
       "removed": "حساب محلي محذوف"
-    }
+    },
+    "scrollHorizontally": "مرّر أفقيًا لرؤية المزيد",
+    "accountExport": {
+      "summary": "المحدد {{total}} · المصدّر {{exported}} · المستبعد {{excluded}} · المتعذر {{failed}}",
+      "retry": "إعادة محاولة العناصر المتعذرة",
+      "unreadable": "تعذرت قراءة هذه الحسابات. يتضمن الملف الحسابات التي تم تصديرها بنجاح فقط.",
+      "excluded": "لا يمكن تصدير الحسابات من هذه الأنواع",
+      "retryFailed": "فشلت المحاولة مجددًا. تم الاحتفاظ بالحسابات المحملة سابقًا.",
+      "incomplete": "التصدير غير مكتمل. تعذّرت قراءة {{count}} من الحسابات."
+    },
+    "accountDeletePending": "تم حذف {{count}} من الحسابات. لا تزال هناك ملفات مؤقتة تحتاج إلى التنظيف. {{error}}"
   },
   "floatingCard": {
     "selectPlatform": "تبديل المنصة",
@@ -2717,6 +2728,7 @@
       "desc": "لا توجد حسابات تطابق عوامل التصفية الحالية"
     },
     "view": {
+      "saveFailed": "تغيّر العرض لكن تعذّر حفظه. حدّده مجددًا لإعادة المحاولة.",
       "compact": "عرض مضغوط",
       "list": "عرض القائمة",
       "grid": "عرض البطاقات"
@@ -3538,6 +3550,12 @@
       }
     },
     "quotaHistory": {
+      "zoomIn": "تكبير",
+      "zoomOut": "تصغير",
+      "spendable": "المتاح فوق الاحتياطي",
+      "nextRise": "التجديد التالي",
+      "dailyCapacity": "السعة اليومية (الحد الأسبوعي ÷ 7)",
+      "observedDay": "الاستخدام المسجّل خلال 24 ساعة",
       "projection": "التقدير دون استخدام إضافي أو تجديد، مع ثبات الدورة",
       "pool": "ملخص الحسابات",
       "reserve": "الاحتياطي الأسبوعي",
@@ -3598,7 +3616,9 @@
       "intervalInvalid": "أدخل عددًا صحيحًا من 1 إلى 1440.",
       "empty": "لا توجد عينات للحصة في هذه الفترة.",
       "readFailed": "تعذّر تحميل سجل الحصة.",
-      "noAccount": "أضف حساب اشتراك Codex للاطّلاع على سجل حصته."
+      "noAccount": "أضف حساب اشتراك Codex للاطّلاع على سجل حصته.",
+      "included": "حسابات Codex في هذه الفترة",
+      "incomplete": "سجل {{failed}} من أصل {{total}} من الحسابات غير متاح لهذه الفترة، لذا تم إخفاء الإجمالي."
     },
     "quotaRecovery": {
       "title": "تنبيه استعادة الحصة",
@@ -3617,6 +3637,10 @@
       "default": "الترتيب الافتراضي",
       "plan": "الباقة",
       "expiry": "الأقرب انتهاءً",
+      "resetCredit": "بطاقة إعادة ضبط متاحة",
+      "resetCreditWithFirst": "البطاقات المتاحة لإعادة الضبط أولاً",
+      "resetCreditWithoutFirst": "البطاقات غير المتاحة لإعادة الضبط أولاً",
+      "resetCreditHint": "لا تُحتسب البطاقات المنتهية أو المستخدمة؛ لا يستخدم الفرز أو التبديل أي بطاقة.",
       "hint": "تُقارن الحسابات المتاحة بالترتيب حسب الرصيد قصير الأجل أو الأسبوعي إن كان وحده المتاح. عند التعادل يُختار الحساب الأقدم استخدامًا.",
       "limits": "حدود التبديل التلقائي",
       "global": "استخدام الإعدادات العامة",
@@ -3774,6 +3798,8 @@
       "sessionResume": {
         "quotaResume": "متابعة عند عودة حصة المجموعة خلال ٢٤ ساعة (يتطلب بقاء تطبيق سطح المكتب مفتوحًا)",
         "waitSeconds": "أقصى مدة لانتظار جاهزية كل جلسة (بالثواني)",
+        "quotaRecovery": "استئناف الجلسة عند تجدد حصة هذا الحساب",
+        "quotaRecoveryHint": "عند تحديث الحصة، يتتبّع Cockpit الدور الجاري في هذه الجلسة. إذا فشل بسبب نفاد الحصة، يرسل Cockpit مطالبة المتابعة مرة واحدة عند إمكان المتابعة بالحساب نفسه وفي مساحة العمل نفسها. يتطلب ذلك جلسة سطح مكتب بدأها Cockpit.",
         "allRunning": "كل الجلسات التي كانت قيد التنفيذ قبل الإيقاف",
         "allRunningHint": "لنسخ سطح المكتب فقط. بعد انتظار الاستئناف التلقائي من Codex، تُرسل التعليمة أدناه مرة واحدة إلى كل جلسة ما زالت منقطعة بسبب هذا الإيقاف.",
         "title": "استئناف الجلسة",
@@ -3816,7 +3842,9 @@
           "commandMac": "ماك: pkill -9 -f \"CODEX_HOME=<dir>\"",
           "commandWin": "Windows: taskkill /F /PID <pid> (مطابقة CODEX_HOME)"
         }
-      }
+      },
+      "followingLocal": "المثيل الافتراضي يتبع",
+      "localSignIn": "الحساب المحلي في Codex"
     },
     "refreshSuccess": "تم تحديث الحصة",
     "refreshFailed": "فشل تحديث الحصة: {{error}}",
@@ -4355,6 +4383,7 @@
       "accountPoolHealth": {
         "title": "حالة الحسابات",
         "allAvailable": "كلها سليمة {{count}}",
+        "unconfirmed": "قيد التحقق {{count}}",
         "availableRatio": "سليم {{available}}/{{total}}",
         "issueSummary": "خلل {{abnormal}} · تهدئة {{cooldown}}",
         "detail": "سليم {{available}}/{{total}}، خلل {{abnormal}}، تهدئة {{cooldown}}، مفقود {{missing}}، مصادقة {{authError}}، حصة {{quotaLimited}}",
@@ -4364,6 +4393,7 @@
         "dialog": {
           "title": "مشكلات الحسابات",
           "description": "تُعرض مشكلات مجموعة الحسابات والحسابات. تتاح إجراءات الحساب فقط للأعطال المنسوبة إليه.",
+          "unconfirmedDetail": "قيد التحقق {{count}}. لم تتوفر بعد بيانات الحساب أو الحصة المحدّثة، لذا لا تُحتسب هذه الحسابات ضمن المتاحة أو المتعثرة.",
           "noIssues": "لا توجد مشكلات لعرضها",
           "unscopedApiKey": "مفتاح API الحالي",
           "poolUnavailable": "لا يوجد حساب متاح في المجموعة",
@@ -4527,7 +4557,8 @@
       "resetCreditExpiryMinutes": "{{minutes}} د",
       "resetCreditExpiryExpired": "منتهية · عرض التفاصيل",
       "resetCreditExpiryUrgent": "تنتهي قريبًا: {{time}} · {{duration}}",
-      "resetCreditExpiryNormal": "تنتهي {{time}} · {{duration}}"
+      "resetCreditExpiryNormal": "تنتهي {{time}} · {{duration}}",
+      "resetCreditReported": "تشير الخدمة إلى {{count}} من البطاقات. لا توجد بطاقة متاحة في القائمة."
     },
     "quotaError": {
       "badge": "خطأ في الحصة",
@@ -5686,6 +5717,13 @@
         "customMoveUp": "نقل للأعلى",
         "customMoveDown": "نقل للأسفل",
         "customReset": "إعادة ضبط الترتيب"
+      },
+      "responsesTools": {
+        "title": "أدوات Responses",
+        "auto": "تلقائي",
+        "search": "بحث الأدوات",
+        "code_mode_only": "البحث ووضع البرمجة",
+        "hint": "يعتمد الوضع التلقائي على ما يعلنه المزوّد. لا تفعّل الخيار يدويًا إلا إذا كان مدعومًا. ينطبق وضع البرمجة على النماذج التي توفّره فقط."
       },
       "websockets": {
         "title": "السماح لـ Codex باستخدام Responses عبر WebSocket",
@@ -7674,7 +7712,9 @@
       "legacyReasonQuota": "انخفاض الحصة",
       "legacyReasonManual": "إعادة يدوية",
       "legacyReasonCheck": "فحص في الخلفية"
-    }
+    },
+    "standaloneSwitchRequiresDesktop": "افتح تطبيق Cockpit Tools لسطح المكتب لتطبيق إعدادات المثيل لهذا الحساب.",
+    "standaloneProfileMismatch": "تستخدم الطرفية وتطبيق سطح المكتب مجلدين افتراضيين مختلفين لـ Codex. بدّل الحساب في المثيل المطلوب."
   },
   "githubCopilot": {
     "title": "إدارة حسابات GitHub Copilot",
@@ -7791,7 +7831,12 @@
     "switchTo": "التبديل إلى هذا الحساب",
     "noRecommendation": "لا توجد توصية أفضل",
     "noData": "لا توجد بيانات",
-    "viewAllAccounts": "عرض كل الحسابات"
+    "viewAllAccounts": "عرض كل الحسابات",
+    "serviceMembers": "الأعضاء",
+    "readUnavailable": "الحسابات غير متاحة مؤقتًا",
+    "readFailed": "تعذر تحميل {{names}}. لا تزال البيانات السابقة معروضة.",
+    "readSlow": "لا يزال تحميل {{names}} جاريًا. قد لا تكون البيانات المعروضة محدثة.",
+    "readWaiting": "بانتظار تحميل {{names}}"
   },
   "error": {
     "fileCorrupted": {
@@ -9195,6 +9240,16 @@
     "nativeCodex": {
       "enterpriseUnsupported": "لا يدعم الإصدار الأول ربط المستأجر المؤسسي بدقة؛ تُدعم مصادر WorkBuddy الشخصية فقط.",
       "sourceUnavailable": "مصدر WorkBuddy هذا غير متاح. تحقّق من حالة تسجيل الدخول. لن يُجرَّب أي حساب آخر."
+    },
+    "sort": {
+      "activationFailed": "تعذر حفظ إعداد تفعيل الترتيب المخصص.",
+      "orderFailed": "تعذر حفظ ترتيب الحسابات."
+    },
+    "recovery": {
+      "conflicts": "احتفظ WorkBuddy بآخر {{count}} من التغييرات. يوجد سجل الاسترداد في {{path}}.",
+      "failed": "تعذّرت استعادة جلسة WorkBuddy. {{error}}",
+      "loginChanged": "تغيّرت حالة تسجيل الدخول إلى WorkBuddy. تم الاحتفاظ بأحدث حالة. حاول مرة أخرى.",
+      "loginUnavailable": "تعذّرت قراءة بيانات تسجيل الدخول إلى WorkBuddy."
     }
   },
   "minimaxCode": {
@@ -9628,7 +9683,9 @@
     "invalidCode": "مفتاح غير صالح",
     "copyCode": "نسخ الرمز",
     "copied": "تم النسخ",
-    "refreshIn": "{{time}} ث"
+    "refreshIn": "{{time}} ث",
+    "show": "إظهار الحساب المحدد والرمز",
+    "hide": "إخفاء الحساب المحدد والرمز"
   },
   "relay": {
     "pageTitle": "ترحيل حصري",
@@ -9933,6 +9990,12 @@
     }
   },
   "claude": {
+    "loginIp": {
+      "check": "عرض عنوان IP للخروج",
+      "recheck": "إعادة الفحص",
+      "scope": "يتحقق التطبيق عبر claude.ai ‏(Cloudflare) عند النقر فقط، دون إرسال بيانات الحساب أو ملفات تعريف الارتباط أو بيانات الاعتماد. قد يختلف عنوان IP عند تسجيل الدخول.",
+      "failed": "تعذّر التحقق من عنوان IP للخروج. أعد المحاولة أو سجّل الدخول مباشرةً."
+    },
     "officialCliLogin": {
       "tab": "تسجيل دخول Claude Code",
       "description": "يفتح تطبيق Claude Code الرسمي لسطر الأوامر المتصفح لإتمام تسجيل الدخول. يمكنك بعد ذلك التحقق من الحالة هنا.",
@@ -10537,6 +10600,8 @@
       "function": "أدوات الدوال",
       "custom": "أدوات مخصصة",
       "namespace": "نطاقات أسماء الأدوات",
+      "code_mode_only": "البحث ووضع البرمجة",
+      "responses_tool_search": "Responses · بحث الأدوات",
       "tool_search_client": "بحث أدوات العميل",
       "tool_search": "بحث الأدوات المستضاف",
       "web_search": "بحث الويب",
@@ -10841,7 +10906,7 @@
         "windowDrop": "انخفاض النافذة"
       },
       "smart": {
-        "subtitle": "يقدّر تلقائياً قيمة API الأسبوعية ورموز Gemini 4 Neon لباقات Pro و Ultra من استهلاك الحصص الأخير دون اختيار دورات يدوياً.",
+        "subtitle": "{{range}} · يقدّر تكلفة API وعدد رموز Gemini 4 Neon المكافئين للحصة الأسبوعية الكاملة لحساب Pro أو Ultra بناءً على انخفاض الحصة والاستخدام المحلي.",
         "tierCardTitle": "المكافئ الأسبوعي لباقة {{tier}}",
         "accountCountShort": "{{count}} حسابات",
         "carpoolBadge": "حصة مشتركة",
@@ -10854,7 +10919,7 @@
         "neonWeeklyTokens": "رموز Gemini 4 Neon المكافئة (أسبوعي)",
         "neonH5Inline": "5س {{h5}} · {{rate}}/1M",
         "neonRateOnly": "السعر المرجح {{rate}}/1M",
-        "cacheBasis": "الذاكرة المؤقتة {{pct}}% · معايرة {{days}} يوم",
+        "cacheBasis": "{{range}} · نسبة إصابات ذاكرة التخزين المؤقت {{pct}}%",
         "remainingNeon": "المتبقي المقدر: {{tokens}} Neon",
         "carpoolSectionTitle": "حصة Ultra المشتركة · استهلاك هذا الجهاز",
         "carpoolSectionHint": "يفصل استهلاك هذا الجهاز عن إجمالي استهلاك المجموعة العائلية في النافذة الحالية",
@@ -11206,6 +11271,26 @@
     }
   },
   "antigravity": {
+    "apiService": {
+      "entry": "خدمة API",
+      "title": "خدمة API لـ Antigravity",
+      "description": "استخدم البوابة الأصلية المشتركة مع مفتاح منفصل. يعمل المفتاح فقط مع نماذج Antigravity ACP على هذا الجهاز. استخدم عميلاً يدعم OpenAI Responses.",
+      "gatewayRequired": "شغّل خدمة API الأصلية المشتركة أولاً. لا تبدأ هذه النافذة تشغيل البوابة ولا تغيّر إعداداتها.",
+      "localhostRequired": "المفتاح غير متاح عندما تسمح البوابة المشتركة بالوصول من الشبكة المحلية.",
+      "noModels": "لا توجد نماذج Antigravity متاحة. أضف حساب Antigravity ACP إلى البوابة المشتركة وحدّث نماذجه.",
+      "exampleModel": "مثال على نموذج:",
+      "copyUrl": "نسخ عنوان URL الأساسي",
+      "copyKey": "نسخ مفتاح Antigravity",
+      "copied": "تم النسخ.",
+      "copyFailed": "تعذّر النسخ إلى الحافظة.",
+      "failed": "تعذّرت قراءة إعدادات الخدمة أو تحديثها.",
+      "openGateway": "فتح البوابة المشتركة",
+      "retry": "إعادة المحاولة",
+      "create": "إنشاء مفتاح Antigravity",
+      "revoke": "إبطال المفتاح",
+      "confirmRevoke": "تأكيد الإبطال",
+      "revokeNotice": "ستُرفض الطلبات الجديدة التي تستخدم هذا المفتاح. لن تتأثر مفاتيح البوابة الأخرى."
+    },
     "ssh": {
       "description": "زامن الحساب مع مضيفي SSH المتصلين والمحددين عند تبديل حساب Antigravity.",
       "configured": "المضيفون المضبوطون: {{count}}",
@@ -11503,7 +11588,8 @@
       "onlineHint": "يُرسل نص البحث إلى skills.sh. يتصل التطبيق بـ GitHub عند تصفح مستودعات عامة أو استيرادها.",
       "pauseNote": "عند التعطيل يحتفظ Cockpit بنسخة محلية ويزيل الإدخال من العميل، ويستعيده عند التفعيل.",
       "libraryNote": "تُحفظ الإعدادات وبيانات الاعتماد محليًا. تتم إضافة الخدمات أو تفعيلها في المنصات المحددة مع الحفاظ على الإعدادات الحالية.",
-      "syncNote": "تسجل المزامنة الأوامر والوسائط وبيانات الاعتماد في متغيرات البيئة أو الترويسات. قد تحتاج إلى إعادة تشغيل العميل."
+      "syncNote": "تسجل المزامنة الأوامر والوسائط وبيانات الاعتماد في متغيرات البيئة أو الترويسات. قد تحتاج إلى إعادة تشغيل العميل.",
+      "diffFilter": "الفروق"
     }
   },
   "accountGuide": {
@@ -11617,7 +11703,8 @@
     "fieldKeyPath": "مسار المفتاح الخاص",
     "fieldCodexHome": "مجلد Codex البعيد",
     "fieldClaudeHome": "مجلد Claude Code البعيد",
-    "fieldAntigravityHome": "مجلد Antigravity البعيد"
+    "fieldAntigravityHome": "مجلد Antigravity البعيد",
+    "targetChanged": "تغيرت البيئة المستهدفة. أعد اختيار الحساب في البيئة الحالية."
   },
   "codexProxy": {
     "allNodesTab": "كل العقد",

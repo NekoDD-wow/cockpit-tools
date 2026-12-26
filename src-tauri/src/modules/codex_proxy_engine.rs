@@ -22,6 +22,7 @@ mod delay;
 mod native;
 #[path = "codex_proxy_engine_process.rs"]
 mod process;
+use super::codex_proxy_engine_errors::ProcessTrace;
 use super::codex_proxy_subscription_parser::native as native_profile;
 pub(crate) use delay::{
     build_delay_client, query_delay_pooled, validate_delay_url, DelayOutcome,
@@ -32,7 +33,8 @@ pub(crate) use native::{
 
 pub const ENGINE_VERSION: &str = "1.19.33";
 const START_TIMEOUT: Duration = Duration::from_secs(8);
-static CHILDREN: LazyLock<Mutex<HashMap<uuid::Uuid, Weak<Mutex<Child>>>>> =
+type ChildEntry = (Weak<Mutex<Child>>, Arc<ProcessTrace>);
+static CHILDREN: LazyLock<Mutex<HashMap<uuid::Uuid, ChildEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 static VERIFY_VERSION_CACHE: OnceLock<Mutex<HashMap<PathBuf, (u128, u64)>>> = OnceLock::new();
@@ -119,6 +121,7 @@ pub struct NodeTunnel {
     _dependencies: Vec<NodeTunnel>,
     error: Arc<AtomicU8>,
     error_readers: Vec<tokio::task::JoinHandle<()>>,
+    trace: Arc<ProcessTrace>,
     child: Arc<Mutex<Child>>,
     _process_lifetime: process::ProcessLifetime,
     id: uuid::Uuid,
@@ -486,10 +489,7 @@ impl NodeTunnel {
     }
 
     pub async fn stop(self) -> Result<(), String> {
-        super::logger::log_info(&format!(
-            "[ProxyEngine] stop_requested: tunnel_id={}, reason=explicit_stop",
-            self.id
-        ));
+        self.trace.stopping(&self.child, "explicit_stop");
         self.child
             .lock()
             .map_err(|_| "PROXY_ENGINE_STOP_FAILED")?
@@ -517,10 +517,7 @@ impl NodeTunnel {
 
 impl Drop for NodeTunnel {
     fn drop(&mut self) {
-        super::logger::log_info(&format!(
-            "[ProxyEngine] stop_requested: tunnel_id={}, reason=lease_drop",
-            self.id
-        ));
+        self.trace.stopping(&self.child, "lease_drop");
         for reader in self.error_readers.drain(..) {
             reader.abort();
         }
@@ -539,12 +536,10 @@ pub fn shutdown_all() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
-        .filter_map(|(id, child)| child.upgrade().map(|child| (*id, child)))
+        .filter_map(|(id, (child, trace))| child.upgrade().map(|child| (*id, child, trace.clone())))
         .collect::<Vec<_>>();
-    for (id, child) in children {
-        super::logger::log_info(&format!(
-            "[ProxyEngine] stop_requested: tunnel_id={id}, reason=host_shutdown"
-        ));
+    for (id, child, trace) in children {
+        trace.stopping(&child, "host_shutdown");
         request_child_stop(&child, id);
     }
 }
@@ -1253,6 +1248,7 @@ async fn start_inner(
     let error = Arc::new(AtomicU8::new(0));
     let mut error_readers = Vec::new();
     let id = uuid::Uuid::new_v4();
+    let trace = Arc::new(ProcessTrace::new(id));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     super::logger::log_info(&format!(
@@ -1264,9 +1260,9 @@ async fn start_inner(
         error_readers.push(super::codex_proxy_engine_errors::read_with_providers(
             stdout,
             error.clone(),
-            id,
+            trace.clone(),
             "stdout",
-            Some(Arc::downgrade(&child)),
+            Arc::downgrade(&child),
             provider_progress.clone(),
         ));
     }
@@ -1274,9 +1270,9 @@ async fn start_inner(
         error_readers.push(super::codex_proxy_engine_errors::read_with_providers(
             stderr,
             error.clone(),
-            id,
+            trace.clone(),
             "stderr",
-            Some(Arc::downgrade(&child)),
+            Arc::downgrade(&child),
             provider_progress.clone(),
         ));
     }
@@ -1285,6 +1281,7 @@ async fn start_inner(
         _dependencies: Vec::new(),
         error,
         error_readers,
+        trace,
         child,
         _process_lifetime: process_lifetime,
         id,
@@ -1313,7 +1310,7 @@ async fn start_inner(
         if SHUTTING_DOWN.load(Ordering::SeqCst) {
             return Err("PROXY_ENGINE_STOPPED".into());
         }
-        children.insert(tunnel.id, Arc::downgrade(&tunnel.child));
+        children.insert(tunnel.id, (Arc::downgrade(&tunnel.child), tunnel.trace.clone()));
     }
     stdin
         .write_all(&config)
@@ -1527,6 +1524,7 @@ where
     let error = Arc::new(AtomicU8::new(0));
     let mut error_readers = Vec::new();
     let id = uuid::Uuid::new_v4();
+    let trace = Arc::new(ProcessTrace::new(id));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     super::logger::log_info(&format!(
@@ -1538,9 +1536,9 @@ where
         error_readers.push(super::codex_proxy_engine_errors::read_with_providers(
             stdout,
             error.clone(),
-            id,
+            trace.clone(),
             "stdout",
-            Some(Arc::downgrade(&child)),
+            Arc::downgrade(&child),
             provider_progress.clone(),
         ));
     }
@@ -1548,9 +1546,9 @@ where
         error_readers.push(super::codex_proxy_engine_errors::read_with_providers(
             stderr,
             error.clone(),
-            id,
+            trace.clone(),
             "stderr",
-            Some(Arc::downgrade(&child)),
+            Arc::downgrade(&child),
             provider_progress.clone(),
         ));
     }
@@ -1560,6 +1558,7 @@ where
         _dependencies: Vec::new(),
         error,
         error_readers,
+        trace,
         child,
         _process_lifetime: process_lifetime,
         id,
@@ -1580,7 +1579,7 @@ where
         if SHUTTING_DOWN.load(Ordering::SeqCst) {
             return Err("PROXY_ENGINE_STOPPED".into());
         }
-        children.insert(tunnel.id, Arc::downgrade(&tunnel.child));
+        children.insert(tunnel.id, (Arc::downgrade(&tunnel.child), tunnel.trace.clone()));
     }
     stdin
         .write_all(&spec.config_bytes)
