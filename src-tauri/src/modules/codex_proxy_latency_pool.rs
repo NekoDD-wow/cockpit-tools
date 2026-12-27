@@ -333,8 +333,18 @@ fn build_native_readiness_config(profile: &native_profile::NativeProfile) -> Val
     if let Some(proxies) = profile.config.get("proxies") {
         map.insert("proxies".into(), proxies.clone());
     }
-    if let Some(providers) = profile.config.get("proxy-providers") {
-        map.insert("proxy-providers".into(), providers.clone());
+    if let Some(providers) = profile
+        .config
+        .get("proxy-providers")
+        .and_then(Value::as_object)
+    {
+        let mut filtered = providers.clone();
+        if !profile.unavailable_providers.is_empty() {
+            filtered.retain(|name, _| !profile.unavailable_providers.contains(name));
+        }
+        if !filtered.is_empty() {
+            map.insert("proxy-providers".into(), Value::Object(filtered));
+        }
     }
     Value::Object(map)
 }

@@ -407,11 +407,11 @@ impl SelectionReader {
                 if value["type"] == "LoadBalance" {
                     return Ok(None);
                 }
-                if let Some(url) = value["testUrl"].as_str().filter(|url| !url.is_empty()) {
+                if let Some(url) = value["testUrl"].as_str().filter(|url| !url.trim().is_empty()) {
                     test_url = Some(url.to_owned());
                 }
                 let now = value["now"].as_str().ok_or("PROXY_STATUS_FAILED")?;
-                if now.is_empty() {
+                if now.is_empty() && !(self.native && members.iter().any(String::is_empty)) {
                     return Ok(None);
                 }
                 if !self.native && !members.iter().any(|member| member == now) {
@@ -1136,7 +1136,9 @@ async fn start_inner(
     let entry = native
         .as_ref()
         .map(|(p, t, _)| {
-            if t["name"] == "GLOBAL" || (t["rules"] == true && p.config["mode"] == "global") {
+            if (t["name"] == "GLOBAL" && !t["provider"].is_string())
+                || (t["rules"] == true && p.config["mode"] == "global")
+            {
                 "GLOBAL".into()
             } else if t["rules"] == true {
                 String::new()
@@ -1202,6 +1204,13 @@ async fn start_inner(
             .collect();
         if let Some((profile, target, _)) = &native {
             groups.extend(profile.members.clone());
+            // A pinned provider leaf can have the same name as a selector
+            // (including GLOBAL). Its next hop is not that selector.
+            if target["provider"].is_string() {
+                if let Some(name) = target["name"].as_str() {
+                    groups.remove(name);
+                }
+            }
             if !entry.is_empty() && entry != "GLOBAL" {
                 groups.insert(
                     entry.clone(),
@@ -1366,11 +1375,16 @@ async fn start_inner(
             .await;
             if matches!(authenticated, Ok(Ok(true))) && tunnel.is_running() {
                 if let Some((profile, target, selections)) = &native {
+                    let stage = if target["inventory"] == true {
+                        native_profile::ProviderStage::Import
+                    } else {
+                        native_profile::ProviderStage::Connection
+                    };
                     native_profile::wait_providers_for_target(
                         &tunnel,
                         &readiness_config,
                         Some(target),
-                        false,
+                        stage,
                     )
                     .await?;
                     // A direct leaf-node binding routes `MATCH,account-node -> <leaf>` without
@@ -1391,7 +1405,12 @@ async fn start_inner(
                         let client = build_native_client()?;
                         let target_group_name = target.get("name").and_then(Value::as_str);
                         for (group, selected) in selections {
-                            if selected.trim().is_empty() {
+                            if selected.is_empty()
+                                && !profile
+                                    .members
+                                    .get(group)
+                                    .is_some_and(|members| members.iter().any(String::is_empty))
+                            {
                                 continue;
                             }
                             let is_target_group = target_group_name == Some(group.as_str());
@@ -1657,12 +1676,12 @@ async fn wait_latency_proxy_providers(
         if !tunnel.is_running() {
             return Err(tunnel.failure("PROXY_ENGINE_START_FAILED".into()));
         }
-        if let Ok(response) = native_request(&controller, "providers/proxies", None).await {
+        if let Ok(response) = native_profile::proxy_providers(&controller, config).await {
             let mut loaded = 0usize;
             let mut failed = 0usize;
             let mut pending = 0usize;
             for name in providers.keys() {
-                let entry = &response["providers"][name];
+                let entry = response.get(name).unwrap_or(&Value::Null);
                 let ready = entry["proxies"]
                     .as_array()
                     .is_some_and(|nodes| !nodes.is_empty())

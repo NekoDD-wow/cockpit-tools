@@ -20,7 +20,7 @@ pub(super) use diagnostics::{group_issues, reachable_nodes, GroupIssue};
 
 const INVALID: &str = "SUBSCRIPTION_INVALID";
 const UNSUPPORTED: &str = "PROXY_UNSUPPORTED_OPTION";
-const MAX_BYTES: usize = MAX_PROFILE_BYTES;
+pub(super) const MAX_BYTES: usize = MAX_PROFILE_BYTES;
 const MAX_ITEMS: usize = 8192;
 type Result<T> = std::result::Result<T, String>;
 
@@ -169,15 +169,28 @@ fn direct(input: &str) -> Result<Value> {
     }
     Ok(out)
 }
+fn native_link_fallback(link: &str, error: String) -> Result<Value> {
+    if error != "PROXY_UNSUPPORTED_OPTION" {
+        let Some((scheme, body)) = link.split_once("://") else {
+            return Err(error);
+        };
+        let payload = body.split_once('#').map(|(a, _)| a).unwrap_or(body);
+        if scheme.eq_ignore_ascii_case("vmess") && !payload.contains('@') && b64(payload).is_err() {
+            return Err(error);
+        }
+    }
+    native::links::candidate(link).ok_or(error)
+}
+
 fn link_outbound(link: &str) -> Result<Value> {
-    let lower_scheme = link
-        .split_once("://")
-        .map(|(s, _)| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    if matches!(lower_scheme.as_str(), "http" | "https" | "socks5" | "socks5h") {
+    if link.split_once("://").is_some_and(|(scheme, _)| {
+        ["http", "https", "socks5", "socks5h"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    }) {
         direct(link).or_else(|_| parse_node_link(link))
     } else {
-        parse_node_link(link)
+        parse_node_link(link).or_else(|error| native_link_fallback(link, error))
     }
 }
 fn outbound_protocol(outbound: &Value) -> &str {
@@ -226,6 +239,7 @@ fn has_uri_scheme(line: &str) -> bool {
 /// instead of failing the entire subscription on a single bad line.
 fn links(input: &str) -> Result<ParseWithWarnings> {
     let mut nodes = Vec::new();
+    let mut names = HashSet::new();
     let mut warnings = Vec::new();
     let mut skipped_count: usize = 0;
 
@@ -254,7 +268,15 @@ fn links(input: &str) -> Result<ParseWithWarnings> {
         }
         match link_outbound(link) {
             Ok(outbound) => {
-                let node_name = link_name(link, nodes.len());
+                let base = link_name(link, nodes.len());
+                let mut node_name = base.clone();
+                let mut suffix = 2usize;
+                while super::codex_proxy_catalog_binding::is_builtin_name(&node_name)
+                    || !names.insert(node_name.clone())
+                {
+                    node_name = format!("{base} ({suffix})");
+                    suffix += 1;
+                }
                 let protocol = outbound_protocol(&outbound).to_owned();
                 let stable_name = if node_name != format!("#{}", nodes.len() + 1) {
                     node_name.clone()

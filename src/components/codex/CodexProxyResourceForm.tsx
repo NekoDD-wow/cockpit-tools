@@ -28,6 +28,8 @@ import {
   detectProxyInputKind,
   emptyProxyForm,
   extractFileBasename,
+  isSubscriptionProxy,
+  PROXY_IMPORT_MAX_BYTES,
   proxyFormUrl,
 } from '../../utils/codexProxyPresentation';
 import {
@@ -62,9 +64,12 @@ const protocols = ['http', 'https', 'socks5', 'socks5h'];
 const PROXY_IMPORT_PROTOCOL_KEY = 'codex.proxyImportProtocol';
 const FILE_DIALOG_FILTERS = [{ name: 'Proxy Config', extensions: ['yaml', 'yml', 'txt', 'conf'] }];
 
-function looksLikeHttpUrl(raw: string): boolean {
+function looksLikeSubscriptionUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw.trim());
+    if (parsed.protocol === 'clash:' || parsed.protocol === 'clash-verge:') {
+      return Boolean(parsed.search);
+    }
     return ['http:', 'https:'].includes(parsed.protocol) && Boolean(parsed.hostname);
   } catch {
     return false;
@@ -84,6 +89,9 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
   const [draggingOver, setDraggingOver] = useState(false);
   const [resourceDirectory, setResourceDirectory] = useState('');
   const [input, setInput] = useState('');
+  const [userAgent, setUserAgent] = useState('');
+  const [downloadMode, setDownloadMode] = useState('system');
+  const [downloadProxy, setDownloadProxy] = useState('');
   const [form, setForm] = useState(emptyProxyForm);
   const savedProtocol = useDurableUiSetting(PROXY_IMPORT_PROTOCOL_KEY);
   const protocol = savedProtocol && protocols.includes(savedProtocol) ? savedProtocol : 'socks5';
@@ -114,6 +122,17 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
       : pasteKind === 'auto'
         ? detectProxyInputKind(pasteValue)
         : (pasteKind as 'subscription' | 'manual');
+
+  const isSubscriptionSubmission =
+    tab === 'subscription' || (tab === 'paste' && resolvedPasteKind === 'subscription');
+  const subscription = isSubscriptionSubmission
+    ? {
+        userAgent: userAgent.trim(),
+        direct: downloadMode === 'direct',
+        proxy: downloadMode === 'custom' ? downloadProxy.trim() : '',
+      }
+    : undefined;
+  const proxyInvalid = Boolean(subscription) && downloadMode === 'custom' && !isSubscriptionProxy(subscription?.proxy ?? '');
 
   const fallbackName = t('codex.proxy.catalog.listName');
   const directoryError = error === t('codex.proxy.catalog.resourceDirectoryRequired') ? error : '';
@@ -289,16 +308,25 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
       edit();
       return;
     }
+    if (file.size > PROXY_IMPORT_MAX_BYTES) {
+      setPreviewError('codex.proxy.catalog.tooLarge');
+      return;
+    }
     // Browser preview fallback (no OS path on File): read file text into Paste mode.
     void file.text().then((content) => {
-      if (!content.trim()) return;
+      if (!content.trim()) {
+        setPreviewError('codex.proxy.catalog.invalidInput');
+        return;
+      }
       if (!name.trim()) setName(file.name.replace(/\.[^.]+$/, ''));
       setTab('paste');
       setPasteSubMode('bulk');
       setPasteKind('manual');
       setInput(content);
       edit();
-    }).catch(() => {});
+    }).catch(() => {
+      setPreviewError('codex.proxy.catalog.resourceMissing');
+    });
   };
 
   const hasValidPreviewContent = Boolean(
@@ -320,7 +348,7 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
 
   const blocked =
     tab === 'subscription'
-      ? !subUrl.trim() || !looksLikeHttpUrl(subUrl)
+      ? !subUrl.trim() || !looksLikeSubscriptionUrl(subUrl)
       : tab === 'file'
         ? !filePath.trim() ||
           previewing ||
@@ -338,7 +366,7 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
           : !pasteValue.trim();
 
   const submit = () => {
-    if (blocked) {
+    if (blocked || proxyInvalid) {
       setInvalid(true);
       return;
     }
@@ -350,6 +378,7 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
       fallbackName,
       resourceDirectory,
       rulesName: t('codex.proxy.catalog.rulesName'),
+      ...(subscription ? { subscription } : {}),
     };
     if (tab === 'subscription') {
       onSubmit({
@@ -394,6 +423,69 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
     setPreviewError('');
     edit();
   };
+
+  const subscriptionDownloadControls = subscription ? (
+    <div className="codex-resource-import-controls">
+      <label className="codex-proxy-field">
+        <span>{t('codex.proxy.catalog.downloadVia')}</span>
+        <SingleSelectDropdown
+          variant="compact"
+          disabled={busy}
+          value={downloadMode}
+          options={[
+            { value: 'system', label: t('codex.proxy.catalog.downloadSystem') },
+            { value: 'direct', label: t('codex.proxy.catalog.downloadDirect') },
+            { value: 'custom', label: t('codex.proxy.catalog.downloadProxy') },
+          ]}
+          onChange={(next) => {
+            setDownloadMode(next);
+            edit();
+          }}
+        />
+      </label>
+      <label className="codex-proxy-field">
+        <span>{t('codex.proxy.catalog.userAgent')}</span>
+        <div className="codex-proxy-secret">
+          <input
+            value={userAgent}
+            disabled={busy}
+            placeholder="Clash Verge"
+            autoComplete="off"
+            spellCheck={false}
+            onChange={(event) => {
+              setUserAgent(event.target.value);
+              edit();
+            }}
+          />
+        </div>
+      </label>
+      {downloadMode === 'custom' && (
+        <label className="codex-proxy-field">
+          <span>{t('codex.proxy.catalog.downloadProxy')}</span>
+          <div className="codex-proxy-secret">
+            <input
+              value={downloadProxy}
+              disabled={busy}
+              type={revealed ? 'text' : 'password'}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="http://127.0.0.1:7890"
+              aria-invalid={invalid && proxyInvalid}
+              onChange={(event) => {
+                setDownloadProxy(event.target.value);
+                edit();
+              }}
+            />
+          </div>
+          {invalid && proxyInvalid && (
+            <span className="codex-strategy-field-error" role="alert">
+              {t('codex.proxy.invalidUrl')}
+            </span>
+          )}
+        </label>
+      )}
+    </div>
+  ) : null;
 
   return createPortal(
     <div className="modal-overlay codex-resource-add-overlay">
@@ -486,7 +578,7 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
                     autoComplete="off"
                     spellCheck={false}
                     placeholder={t('codexProxy.subscriptionUrlPlaceholder', 'https://example.com/subscribe?token=...')}
-                    aria-invalid={invalid && (!subUrl.trim() || !looksLikeHttpUrl(subUrl))}
+                    aria-invalid={invalid && (!subUrl.trim() || !looksLikeSubscriptionUrl(subUrl))}
                     onChange={(event) => {
                       setSubUrl(event.target.value);
                       edit();
@@ -502,12 +594,14 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
                     {revealed ? <EyeOff size={14} /> : <Eye size={14} />}
                   </button>
                 </div>
-                {invalid && (!subUrl.trim() || !looksLikeHttpUrl(subUrl)) && (
+                {invalid && (!subUrl.trim() || !looksLikeSubscriptionUrl(subUrl)) && (
                   <span className="codex-strategy-field-error" role="alert">
                     {t('codex.proxy.catalog.invalidInput')}
                   </span>
                 )}
               </label>
+
+              {subscriptionDownloadControls}
 
               <div className="codex-resource-sub-toggle">
                 <label htmlFor="codex-import-auto-refresh" className="codex-resource-sub-toggle-label">
@@ -667,14 +761,13 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
                       rows={5}
                       autoComplete="off"
                       spellCheck={false}
-                      maxLength={2 * 1024 * 1024}
-                      aria-invalid={invalid && !pasteValue}
+                      aria-invalid={invalid && !pasteValue.trim()}
                       onChange={(event) => {
                         setInput(event.target.value);
                         edit();
                       }}
                     />
-                    {invalid && !pasteValue && (
+                    {invalid && !pasteValue.trim() && (
                       <span className="codex-strategy-field-error" role="alert">
                         {t('codex.proxy.catalog.invalidInput')}
                       </span>
@@ -706,7 +799,7 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
                       }}
                     />
                   </div>
-                  {!!pasteValue && (
+                  {!!pasteValue && !preview?.nativeProfile && (
                     <p className="codex-proxy-page-note">
                       {t(
                         resolvedPasteKind === 'subscription'
@@ -715,7 +808,8 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
                       )}
                     </p>
                   )}
-                  {resolvedPasteKind === 'manual' && (
+                  {subscriptionDownloadControls}
+                  {resolvedPasteKind === 'manual' && !(preview?.nativeProfile && preview.structured) && (
                     <div className="codex-resource-import-controls">
                       <label className="codex-proxy-field">
                         <span>{t('codex.proxy.catalog.defaultProtocol')}</span>
@@ -926,13 +1020,18 @@ export function CodexProxyResourceForm({ busy, error, onSubmit, onClose, onCance
                             : row.name}
                           {!row.error && (
                             <small>
-                              {row.protocol} ·{' '}
-                              {t(
-                                row.duplicate
-                                  ? 'codex.proxy.catalog.duplicate'
-                                  : row.authenticated
-                                    ? 'codex.proxy.catalog.authenticated'
-                                    : 'codex.proxy.catalog.noAuth',
+                              {row.protocol}
+                              {(row.duplicate || row.authenticated !== null) && (
+                                <>
+                                  {' · '}
+                                  {t(
+                                    row.duplicate
+                                      ? 'codex.proxy.catalog.duplicate'
+                                      : row.authenticated
+                                        ? 'codex.proxy.catalog.authenticated'
+                                        : 'codex.proxy.catalog.noAuth',
+                                  )}
+                                </>
                               )}
                             </small>
                           )}

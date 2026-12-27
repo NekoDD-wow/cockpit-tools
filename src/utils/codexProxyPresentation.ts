@@ -27,6 +27,18 @@ export function proxyFormUrl(form: ProxyFormDraft): string | null {
   } catch { return null; }
 }
 
+export const PROXY_IMPORT_MAX_BYTES = 16 * 1024 * 1024;
+
+/** The subscription downloader takes the same HTTP(S) and SOCKS endpoints as a manual proxy. */
+export function isSubscriptionProxy(input: string): boolean {
+  try {
+    const url = new URL(input);
+    return ['http:', 'https:', 'socks5:', 'socks5h:'].includes(url.protocol)
+      && !!url.hostname && (!url.protocol.startsWith('socks') || !!url.port) && url.port !== '0'
+      && (!url.pathname || url.pathname === '/') && !url.search;
+  } catch { return false; }
+}
+
 function isIpOrLocalHostname(hostname: string): boolean {
   const normalized = hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (normalized === 'localhost') return true;
@@ -36,15 +48,16 @@ function isIpOrLocalHostname(hostname: string): boolean {
 
 /**
  * Detect whether a single-line input is a subscription URL or manual proxy node/list.
- * Root-path URLs such as `https://sub.example.com/` classify as `'subscription'`,
- * whereas explicit proxy endpoints like `http://user:pass@1.2.3.4:8080` or `http://127.0.0.1:7890`
- * remain `'manual'`. Users can always override before submitting.
+ * Recognizes `clash://` / `clash-verge://` one-click links and root-path URLs such as
+ * `https://sub.example.com/` as `'subscription'`, whereas explicit proxy endpoints like
+ * `http://user:pass@1.2.3.4:8080` or `http://127.0.0.1:7890` remain `'manual'`.
  */
 export function detectProxyInputKind(input: string): 'subscription' | 'manual' {
   const value = input.trim();
   if (!value || /[\r\n]/.test(value)) return 'manual';
   try {
     const u = new URL(value);
+    if (u.protocol === 'clash:' || u.protocol === 'clash-verge:') return 'subscription';
     if (!['http:', 'https:'].includes(u.protocol) || !u.hostname) return 'manual';
     const hasPathOrQuery = u.pathname !== '/' || Boolean(u.search);
     if (hasPathOrQuery) return 'subscription';

@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { CodexAccount } from '../types/codex';
 import type { CodexProxyProbeResult } from './codexAccountProxyService';
-import { proxyEnginePrerequisiteKey, withProxyEnginePrerequisite } from '../utils/codexProxyEnginePrerequisite';
+import { presentProxyEnginePrerequisite, proxyEnginePrerequisiteCode, proxyEnginePrerequisiteKey, withProxyEnginePrerequisite } from '../utils/codexProxyEnginePrerequisite';
 
 export type ProxyTunBypassMode = 'auto' | 'physical_nic' | 'follow_system';
 export type ProxyNodeLatencyStatus = 'idle' | 'queued' | 'testing' | 'ok' | 'timeout' | 'failed' | 'unsupported';
@@ -136,8 +136,15 @@ function timed<T>(pending: Promise<T>, command: string, args?: Record<string, un
 }
 function call<T>(command: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> {
   const request = timed(invoke<T>(command, args), command, args, timeoutMs);
+  if (command === 'codex_proxy_catalog_latency') {
+    // One temporary probe timing out says nothing about the installed engine.
+    return request.catch((error) => {
+      if (proxyEnginePrerequisiteCode(error) !== 'PROXY_ENGINE_TIMEOUT') presentProxyEnginePrerequisite(error);
+      throw error;
+    });
+  }
   // Reads, cancellation and removal remain available without an engine.
-  const guarded = ['codex_proxy_catalog_import', 'codex_proxy_catalog_import_file', 'codex_proxy_catalog_refresh', 'codex_proxy_catalog_bind', 'codex_proxy_catalog_probe', 'codex_proxy_catalog_latency', 'codex_proxy_catalog_batch_latency'];
+  const guarded = ['codex_proxy_catalog_import', 'codex_proxy_catalog_import_file', 'codex_proxy_catalog_refresh', 'codex_proxy_catalog_bind', 'codex_proxy_catalog_probe', 'codex_proxy_catalog_batch_latency'];
   return guarded.includes(command) ? withProxyEnginePrerequisite(request) : request;
 }
 function normalizeFileImportResult(raw: unknown): ProxyFileImportResult {
@@ -185,6 +192,7 @@ export function importProxyCatalog(requestId: string, name: string, input: strin
         fallbackName: options.fallbackName,
         ...(options.resourceDirectory !== undefined ? { resourceDirectory: options.resourceDirectory } : {}),
         ...(options.rulesName !== undefined ? { rulesName: options.rulesName } : {}),
+        ...(options.subscription !== undefined ? { subscription: options.subscription } : {}),
       }
     : undefined;
   return call('codex_proxy_catalog_import', { requestId, name, input, kind, options: cleanOptions }, 90_000);
@@ -359,7 +367,7 @@ export function catalogErrorKey(error: unknown): string {
     CATALOG_TIMEOUT: 'timeout', CATALOG_LIMIT: 'tooLarge', CATALOG_BUSY: 'busy', CATALOG_FINISHING: 'busy',
     CATALOG_FILE_TOO_LARGE: 'tooLarge',
     CATALOG_CHANGED: 'changed', CATALOG_NOT_FOUND: 'changed', CATALOG_EXISTS: 'exists',
-    CATALOG_PARTIAL_UNBIND: 'partialDelete',
+    CATALOG_PARTIAL_UNBIND: 'partialDelete', CATALOG_PROVIDER_PARTIAL: 'partialProviders',
     PROXY_ECH_DNS: 'errorEchDns', PROXY_DNS_FAILED: 'errorDns', PROXY_TLS_FAILED: 'errorTls', PROXY_HANDSHAKE_FAILED: 'errorHandshake',
     PROXY_CONNECTION_REFUSED: 'errorRefused', PROXY_CONNECT_TIMEOUT: 'errorConnectTimeout', PROXY_TARGET_FAILED: 'errorTarget',
     PROXY_INTERFACE_FAILED: 'errorInterface', PROXY_NETWORK_INVALID: 'errorInterface', PROXY_INTERFACES_FAILED: 'errorInterface',
@@ -397,11 +405,12 @@ export interface ProxyImportOptions {
   fallbackName: string;
   resourceDirectory?: string;
   rulesName?: string;
+  subscription?: { userAgent: string; direct: boolean; proxy: string };
   localFilePath?: string;
   persistPath?: boolean;
   autoUpdate?: boolean;
 }
-export interface ProxyImportRow { line: number; name: string | null; protocol: string | null; server: string | null; port: number | null; authenticated: boolean; duplicate: boolean; error: string | null }
+export interface ProxyImportRow { line: number; name: string | null; protocol: string | null; server: string | null; port: number | null; authenticated: boolean | null; duplicate: boolean; error: string | null }
 export interface ProxyImportPreview {
   structured: boolean;
   rows: ProxyImportRow[];
