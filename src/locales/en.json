@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "Interface layout",
+    "classic": "Classic",
+    "modern": "Modern",
+    "shared": "Both layouts share your accounts, settings and data.",
+    "hint": "Switch layouts anytime in Settings → Appearance.",
+    "choose": "Choose a layout",
+    "classicSummary": "Dashboard and direct card actions",
+    "modernSummary": "Workspace and customizable shortcuts"
+  },
   "workspaceUi": {
     "frequent": "Frequent",
     "recent": "Recent",
@@ -552,6 +562,22 @@
     "remainingQuota": "Remaining quota",
     "secondUnit": "sec",
     "diagnosticOriginal": "Original error",
+    "quickActions": {
+      "customize": "Customize shortcuts",
+      "pin": "Pin to front",
+      "unpin": "Unpin",
+      "reorder": "Drag to reorder",
+      "auto": "Show when space allows",
+      "hide": "Keep in More",
+      "fill": "Fill spare space",
+      "provider": "Switch provider",
+      "path": "Launch path",
+      "failed": "Could not save. Try again.",
+      "pinned": "Pinned",
+      "automatic": "Show when space allows",
+      "more": "More only",
+      "shortOnSpace": "In More until there is room"
+    },
     "moreActions": "More actions",
     "activeFilters": "Filters · {{count}}",
     "commonSettings": "Common settings",
@@ -1090,7 +1116,7 @@
         "manualCallbackLabel": "Manual callback URL",
         "manualCallbackPlaceholder": "Paste the full callback URL, e.g. http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "Sign in with WeChat DevTools",
-        "devtoolsDesc": "Scan the QR code with WeChat and confirm sign-in to add the CodeBuddy CN account."
+        "devtoolsDesc": "Scan the QR code with WeChat and confirm sign-in to add the WorkBuddy Code CN account."
       },
       "refreshAll": "Refresh All",
       "accountListFailed": "Could not load the account list",
@@ -1426,6 +1452,7 @@
       "settings": "Settings"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE",
     "accounts": "Accounts",
@@ -1458,7 +1485,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "switchClassicLayoutEntry": "Switch to classic layout",
     "switchClassicLayoutTitle": "Switch to the classic sidebar layout",
@@ -2417,14 +2444,14 @@
       "ghcpLaunchOnSwitch": "Launch GitHub Copilot App when switching GitHub Copilot",
       "antigravityDualSwitchNoRestart": "Keep windows open",
       "antigravityDualSwitchNoRestartDesc": "Shared logins reload the selected client’s background service. Independent IDEs use the extension. A proxy change may require a restart.",
-      "codebuddyCnAppPath": "CodeBuddy CN App Path",
+      "codebuddyCnAppPath": "WorkBuddy Code CN App Path",
       "codebuddyCnAppPathDesc": "Leave blank to use the default path",
       "codebuddyCnAppPathPlaceholder": "Default path",
-      "codebuddyCnAutoRefresh": "CodeBuddy CN Auto Refresh",
+      "codebuddyCnAutoRefresh": "WorkBuddy Code CN Auto Refresh",
       "codebuddyCnAutoRefreshDesc": "Background auto-refresh frequency",
       "codebuddyCnPathReset": "Reset to Default",
       "codebuddyCnPathSelect": "Select",
-      "codebuddyCnSettingsTitle": "CodeBuddy CN Settings",
+      "codebuddyCnSettingsTitle": "WorkBuddy Code CN Settings",
       "zcodeAppPath": "ZCode Launch Path",
       "zcodeAppPathDesc": "Leave blank to use the default path",
       "t3codeTitle": "T3 Code Settings",
@@ -4211,6 +4238,8 @@
         "waitSeconds": "Maximum wait for each session to be ready (seconds)",
         "quotaRecovery": "Resume after this account's quota recovers",
         "quotaRecoveryHint": "During quota refresh, Cockpit tracks the running turn in this session. If it fails because quota is exhausted, Cockpit sends the prompt once when the same account and workspace can run again. Requires a desktop session launched by Cockpit.",
+        "quotaSwitch": "Also resume after an automatic account switch",
+        "quotaSwitchHint": "Requires automatic switching and quota refresh. The selected thread and its context may be sent to a different account or workspace within your switching scope. A manual switch never triggers this option.",
         "allRunning": "All sessions running before shutdown",
         "allRunningHint": "Desktop instances only. Wait for Codex to resume tasks, then send the prompt below once to each session still interrupted by this shutdown.",
         "title": "Session resume",
@@ -4355,6 +4384,8 @@
       "apiTokenUsableDescription": "Some sign-in credentials require reauthorization. The current access token can still be used by the API Service."
     },
     "switchProgress": {
+      "desktopMismatch": "Codex desktop login mismatch",
+      "desktopMismatchHint": "Settings were saved, but two checks found a different account or workspace in Codex desktop. Check your login in the app before continuing.",
       "completed": "Switch complete",
       "needsAttention": "Action required",
       "steps": {
@@ -7883,6 +7914,7 @@
       "firstResponseHint": "For new streaming Responses requests, timing starts after the gateway processes the request body and ends at the first upstream response event, skipping keepalives and rate-limit notices.",
       "unavailable": "No diagnostics yet. Try refreshing later. Older requests are not backfilled.",
       "attempts": "Attempts",
+      "accountQueueTimeout": "The local account concurrency queue timed out. The request was not sent upstream.",
       "noAttempts": "No attempt trace was recorded.",
       "detailTruncated": "Some diagnostics were omitted because the size limit was reached.",
       "payloads": "Request snapshots",
@@ -8557,7 +8589,7 @@
       "appPath": "Trae Path"
     },
     "codebuddyCn": {
-      "appPath": "CodeBuddy CN Path"
+      "appPath": "WorkBuddy Code CN Path"
     },
     "workbuddy": {
       "title": "WorkBuddy Settings",
@@ -9780,7 +9812,7 @@
       "cliCheckFailed": "Could not check whether CodeBuddy CLI is available.",
       "accountMissing": "The saved account could not be found.",
       "accountUnreadable": "The saved account could not be read.",
-      "credentialMissing": "This account has no access token. Reauthorize it in CodeBuddy or CodeBuddy CN.",
+      "credentialMissing": "This account has no access token. Reauthorize it in CodeBuddy or WorkBuddy Code CN.",
       "workingDirInvalid": "Choose an existing working directory.",
       "nameRequired": "Enter a name for the instance.",
       "instanceMissing": "The instance could not be found.",
@@ -9798,25 +9830,25 @@
     "followDisabled": "Terminal following not enabled"
   },
   "codebuddyCn": {
-    "title": "CodeBuddy CN Account",
-    "noAccounts": "No CodeBuddy CN accounts",
-    "addAccount": "Add CodeBuddy CN Account",
-    "search": "Search CodeBuddy CN accounts...",
-    "oauthDesc": "Click the button below to open the CodeBuddy CN authorization page in your browser.",
-    "tokenDesc": "Paste your CodeBuddy CN access token:",
+    "title": "WorkBuddy Code CN Account",
+    "noAccounts": "No WorkBuddy Code CN accounts",
+    "addAccount": "Add WorkBuddy Code CN Account",
+    "search": "Search WorkBuddy Code CN accounts...",
+    "oauthDesc": "Click the button below to open the WorkBuddy Code CN authorization page in your browser.",
+    "tokenDesc": "Paste your WorkBuddy Code CN access token:",
     "flowNotice": {
-      "title": "CodeBuddy CN Account Info (click to expand/collapse)",
-      "desc": "Switching accounts requires reading CodeBuddy CN local auth storage and calling system credential services for decryption/re-encryption. Data is processed locally only.",
-      "permission": "Permission scope: read CodeBuddy CN auth database (state.vscdb), call system credential capabilities (macOS Keychain / Windows DPAPI / Linux Secret Service) for decrypt/write-back.",
+      "title": "WorkBuddy Code CN Account Info (click to expand/collapse)",
+      "desc": "Switching accounts requires reading WorkBuddy Code CN local auth storage and calling system credential services for decryption/re-encryption. Data is processed locally only.",
+      "permission": "Permission scope: read WorkBuddy Code CN auth database (state.vscdb), call system credential capabilities (macOS Keychain / Windows DPAPI / Linux Secret Service) for decrypt/write-back.",
       "network": "Sign-in, renewal and quota checks send the required account tokens to copilot.tencent.com or codebuddy.cn. QR sign-in also contacts WeChat. Login files and system keys stay on this device."
     },
     "import": {
-      "localDesc": "Import account data from local CodeBuddy CN client or a JSON file.",
-      "localClient": "Import from local CodeBuddy CN"
+      "localDesc": "Import account data from local WorkBuddy Code CN client or a JSON file.",
+      "localClient": "Import from local WorkBuddy Code CN"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "CodeBuddy CN multi-instance is supported on macOS, Windows, and Linux only."
+        "descPlatform": "WorkBuddy Code CN multi-instance is supported on macOS, Windows, and Linux only."
       }
     },
     "syncFailed": "Sync failed: {{error}}",
@@ -11619,7 +11651,7 @@
       "rpcConnected": "RPC Live",
       "noPlatformsAvailable": "No matching platforms or bound accounts",
       "sharedCodebuddySlot": "Shared CodeBuddy Slot",
-      "sharedCodebuddySlotDesc": "Orca shares one built-in codebuddy slot between CodeBuddy and CodeBuddy CN; activating one switches the active default for that slot.",
+      "sharedCodebuddySlotDesc": "Orca shares one built-in codebuddy slot between CodeBuddy and WorkBuddy Code CN; activating one switches the active default for that slot.",
       "activeTag": "Active in Orca",
       "useInOrca": "Use in Orca",
       "removeConfirmDesc": "Remove {{name}} from the Orca provider list? The original account in Cockpit will not be deleted."

@@ -114,6 +114,8 @@
 
 > ![Codex Accounts](docs/images/codex_list.png)
 
+通过 Codex API 调用 ACP 代理时，若代理报告了正数的上下文占用，可读取 Responses 对象的 `metadata.cockpit_acp_context_used` 和可选的 `metadata.cockpit_acp_context_window`（流式请求见 `response.completed` 的 `response.metadata`）。两者为十进制字符串，单位为 token。缺失表示未知。即使没有单步 `usage` 也可显示占用，请勿将其计入本轮消耗。
+
 #### 3.1 Codex 应用多开
 
 **Windows 插件授权**　部分插件通过浏览器回到 `codex://`，Windows 可能启动默认实例。若发起连接的实例仍显示未连接，且默认实例日志出现 `pending_state_missing`，请在默认实例使用目标账号发起并完成连接。需要在独立实例访问 GitHub 时，可在该实例单独配置 GitHub MCP Server（STDIO）并完成其自身授权。这不会连接桌面版 GitHub 插件。请勿复制或转发授权回调链接。
@@ -512,6 +514,19 @@ cargo run --locked --package cockpit-cli -- list codex --json
 cargo run --locked --package cockpit-cli -- switch codex "你的账号ID" --json
 cargo run --locked --package cockpit-cli -- switch cursor "你的账号ID" --json
 ```
+
+#### 无桌面端查询额度
+
+使用已保存的账号数据，无需启动桌面端。自定义数据目录时设置 `COCKPIT_TOOLS_DATA_DIR`。可指定 `codex`、`cursor`、`copilot` 或 `antigravity`，省略平台时查询以上四个平台。
+
+```bash
+cockpit-cli quota --json
+cockpit-cli quota codex --refresh --json
+```
+
+默认读取缓存（`cached`）。`--refresh` 使用现有登录信息在线查询（`live`），不切换账号，查询结果仅用于本次输出。Codex API Key 不提供用量窗口。需要重新登录或设置了独立出口代理的 Codex 账号，以及已禁用或设置了独立出口代理的 Antigravity 账号会跳过在线查询。
+
+脚本应逐个检查 `status`。刷新失败或跳过时，有缓存返回 `stale`，无缓存返回 `failed`。`unavailable` 表示没有可用数据或不支持。每个窗口的 `usedPercent` 是已用百分比，`updatedAt` 和 `resetAt` 为 Unix 秒，未知时间为 `null`。
 
 #### 全平台账号自动化
 

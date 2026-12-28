@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "Layout da interface",
+    "classic": "Clássico",
+    "modern": "Moderno",
+    "shared": "Contas, configurações e dados são preservados.",
+    "hint": "Altere o layout em Configurações → Aparência.",
+    "choose": "Escolha o layout",
+    "classicSummary": "Painel com ações nos cartões",
+    "modernSummary": "Área de trabalho com atalhos personalizáveis"
+  },
   "workspaceUi": {
     "frequent": "Frequentes",
     "recent": "Recentes",
@@ -552,6 +562,22 @@
     "remainingQuota": "Cota restante",
     "secondUnit": "s",
     "diagnosticOriginal": "Erro original",
+    "quickActions": {
+      "customize": "Personalizar atalhos",
+      "pin": "Fixar no início",
+      "unpin": "Desafixar",
+      "reorder": "Arraste para reordenar",
+      "auto": "Mostrar se houver espaço",
+      "hide": "Manter em Mais",
+      "fill": "Usar espaço livre",
+      "provider": "Trocar provedor",
+      "path": "Caminho de inicialização",
+      "failed": "Falha ao salvar. Tente de novo.",
+      "pinned": "Fixados",
+      "automatic": "Se houver espaço",
+      "more": "Somente em Mais",
+      "shortOnSpace": "Em Mais até haver espaço"
+    },
     "moreActions": "Mais ações",
     "activeFilters": "Filtros · {{count}}",
     "commonSettings": "Configurações comuns",
@@ -965,9 +991,9 @@
         "all": "Todas ({{count}})",
         "enterprise": "EMPRESA ({{count}})",
         "free": "GRATUITO ({{count}})",
-        "pro": "PRO (__MÁSCARA_0__)",
+        "pro": "PRO ({{count}})",
         "business": "NEGÓCIO ({{count}})",
-        "individual": "INDIVÍDUO (__MÁSCARA_0__)",
+        "individual": "INDIVÍDUO ({{count}})",
         "validAccounts": "Contas válidas ({{count}})"
       },
       "filterLabel": "Filtrar",
@@ -1083,7 +1109,7 @@
         "manualCallbackLabel": "Inserir URL de callback manualmente",
         "manualCallbackPlaceholder": "Cole a URL de callback completa, por exemplo: http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "Entrar com as ferramentas de desenvolvedor do WeChat",
-        "devtoolsDesc": "Escaneie o código QR no WeChat e confirme o login para adicionar a conta do CodeBuddy CN."
+        "devtoolsDesc": "Escaneie o código QR no WeChat e confirme o login para adicionar a conta do WorkBuddy Code CN."
       },
       "refreshAll": "Atualizar tudo",
       "accountListFailed": "Não foi possível carregar a lista de contas",
@@ -1378,6 +1404,7 @@
       "settings": "Ajustes"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
     "accounts": "Contas",
@@ -1403,7 +1430,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN​",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN​",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "zed": "Plataforma Zed",
     "expandSidebar": "Expandir barra lateral",
@@ -1481,7 +1508,7 @@
     "editChildPlatform": "Editar subplataforma",
     "setAsDefaultInGroup": "Definir como plataforma padrão deste grupo",
     "removeFromGroup": "Remover do grupo",
-    "sidebarSelectedUnlimited": "Selecionado ({count})",
+    "sidebarSelectedUnlimited": "Selecionado ({{count}})",
     "tipWithGroupsUnlimited": "Classifique manualmente as plataformas e grupos selecionados",
     "enabledToggle": "Ativado",
     "groupEnabledHint": "Ativar ou desativar todas as plataformas do grupo",
@@ -2154,14 +2181,14 @@
       "currentAccountRefreshRequiresAutoRefresh": "Ative primeiro a \"Atualização automática de cota\" para configurar a atualização da conta atual.",
       "currentAccountRefreshManagedByQuotaCapsule": "O indicador atualiza a cota em tempo real. Se a sincronização parar, a atualização em segundo plano será retomada.",
       "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "As atualizações ao vivo estão ativas via indicador de cota. Ative \"Atualização automática de cota\" apenas se quiser polling de fallback em segundo plano quando desconectado.",
-      "codebuddyCnAppPath": "Caminho do aplicativo CodeBuddy CN",
+      "codebuddyCnAppPath": "Caminho do aplicativo WorkBuddy Code CN",
       "codebuddyCnAppPathDesc": "Deixe em branco para usar o caminho padrão",
       "codebuddyCnAppPathPlaceholder": "Caminho padrão",
-      "codebuddyCnAutoRefresh": "Atualização automática de cota CodeBuddy CN",
+      "codebuddyCnAutoRefresh": "Atualização automática de cota WorkBuddy Code CN",
       "codebuddyCnAutoRefreshDesc": "Frequência de atualização automática em segundo plano",
       "codebuddyCnPathReset": "Redefinir para padrão",
       "codebuddyCnPathSelect": "Selecionar",
-      "codebuddyCnSettingsTitle": "Configurações do CodeBuddy CN",
+      "codebuddyCnSettingsTitle": "Configurações do WorkBuddy Code CN",
       "zcodeAppPath": "Caminho de inicialização do ZCode",
       "zcodeAppPathDesc": "Deixe em branco para usar o caminho padrão",
       "qoderAppPath": "Caminho do aplicativo Qoder",
@@ -2879,8 +2906,8 @@
     "filterLabel": "Filtrar contas",
     "filter": {
       "all": "Todas ({{count}})",
-      "pro": "PRO (__MÁSCARA_0__)",
-      "ultra": "ULTRA (__MÁSCARA_0__)"
+      "pro": "PRO ({{count}})",
+      "ultra": "ULTRA ({{count}})"
     },
     "filters": {
       "all": "Todos"
@@ -3957,6 +3984,8 @@
         "waitSeconds": "Tempo máximo de espera até que cada sessão esteja pronta (segundos)",
         "quotaRecovery": "Retomar quando a cota desta conta voltar a ficar disponível",
         "quotaRecoveryHint": "Ao atualizar a cota, o Cockpit acompanha o turno em andamento nesta sessão. Se o turno falhar porque a cota se esgotou, o Cockpit enviará a instrução de continuação uma única vez assim que for possível voltar a usar a mesma conta no mesmo espaço de trabalho. É necessária uma sessão de desktop iniciada pelo Cockpit.",
+        "quotaSwitch": "Retomar também após a troca automática de conta",
+        "quotaSwitchHint": "Requer troca automática e atualização de cota. A conversa selecionada e o contexto podem ser enviados a outra conta ou espaço de trabalho no escopo permitido. A troca manual não ativa esta opção.",
         "allRunning": "Todas as sessões em andamento antes do encerramento",
         "allRunningHint": "Somente para instâncias de desktop. Após aguardar a retomada automática do Codex, envia o prompt abaixo uma vez a cada sessão que continuar interrompida por este encerramento.",
         "title": "Retomar sessão",
@@ -4968,7 +4997,7 @@
       "quotaSkipped": "Ignorada",
       "quotaExhausted": "Ignorada por cota esgotada",
       "scheduleQuotaResetHint": "A tarefa é acionada com base no horário de redefinição da cota mais recente registrado na conta. O intervalo de atualização automática do Codex é mantido.",
-      "scheduleQuotaResetSummary": "Executar após redefinição de cota",
+      "scheduleQuotaResetSummary": "Executar após redefinição de cota ({{window}})",
       "quotaResetWindowLabel": "Condição de disparo da janela de redefinição",
       "quotaResetWindowHint": "primary_window normalmente corresponde à cota de 5 horas. Em usuários gratuitos, primary_window pode corresponder à cota semanal e variar conforme a assinatura.",
       "quotaResetDelayLabel": "Espera após redefinição",
@@ -5966,6 +5995,8 @@
       "accessTokenOnlyUsableDetail": "O endpoint de assinatura está limitado, mas a cota e o uso do Codex funcionam normalmente"
     },
     "switchProgress": {
+      "desktopMismatch": "A sessão do Codex não corresponde",
+      "desktopMismatchHint": "As configurações foram salvas, mas duas verificações detectaram outra conta ou espaço de trabalho no Codex para desktop. Confira a sessão no aplicativo antes de continuar.",
       "completed": "Troca concluída",
       "needsAttention": "Ação necessária",
       "steps": {
@@ -7629,6 +7660,7 @@
       "firstResponseHint": "Em novas solicitações de streaming do Responses, o tempo vai do fim do processamento do corpo pelo gateway ao primeiro evento de resposta do servidor de origem. Sinais de manutenção da conexão e avisos de limite de taxa são ignorados.",
       "unavailable": "Ainda não há diagnóstico. Atualize mais tarde. Solicitações antigas não são preenchidas.",
       "attempts": "Tentativas",
+      "accountQueueTimeout": "O tempo de espera na fila local de solicitações simultâneas da conta expirou. A solicitação não foi enviada ao provedor.",
       "noAttempts": "Nenhum histórico de tentativas registrado.",
       "detailTruncated": "Alguns diagnósticos foram omitidos pelo limite de tamanho.",
       "payloads": "Capturas de solicitações",
@@ -8161,7 +8193,7 @@
       "appPath": "Caminho do Trae"
     },
     "codebuddyCn": {
-      "appPath": "Caminho do CodeBuddy CN"
+      "appPath": "Caminho do WorkBuddy Code CN"
     },
     "workbuddy": {
       "title": "Configuracoes do WorkBuddy",
@@ -9092,7 +9124,7 @@
       "cliCheckFailed": "Não foi possível verificar a disponibilidade do CodeBuddy CLI.",
       "accountMissing": "A conta salva não foi encontrada.",
       "accountUnreadable": "Não foi possível ler a conta salva.",
-      "credentialMissing": "A conta não tem token de acesso. Autorize-a novamente no CodeBuddy ou no CodeBuddy CN.",
+      "credentialMissing": "A conta não tem token de acesso. Autorize-a novamente no CodeBuddy ou no WorkBuddy Code CN.",
       "workingDirInvalid": "Escolha uma pasta de trabalho existente.",
       "nameRequired": "Digite um nome para a instância.",
       "instanceMissing": "A instância não foi encontrada.",
@@ -9104,25 +9136,25 @@
     }
   },
   "codebuddyCn": {
-    "title": "Gerenciamento de contas do CodeBuddy CN",
-    "noAccounts": "Nenhuma conta CodeBuddy CN",
-    "addAccount": "Adicionar conta CodeBuddy CN",
-    "search": "Pesquisar contas do CodeBuddy CN...",
-    "oauthDesc": "Clique no botao abaixo para abrir a pagina de autorizacao do CodeBuddy CN no navegador.",
-    "tokenDesc": "Cole seu token de acesso do CodeBuddy CN:",
+    "title": "Gerenciamento de contas do WorkBuddy Code CN",
+    "noAccounts": "Nenhuma conta WorkBuddy Code CN",
+    "addAccount": "Adicionar conta WorkBuddy Code CN",
+    "search": "Pesquisar contas do WorkBuddy Code CN...",
+    "oauthDesc": "Clique no botao abaixo para abrir a pagina de autorizacao do WorkBuddy Code CN no navegador.",
+    "tokenDesc": "Cole seu token de acesso do WorkBuddy Code CN:",
     "flowNotice": {
-      "title": "Informacoes de gerenciamento de conta do CodeBuddy CN (clique para expandir/recolher)",
-      "desc": "A troca de conta requer leitura do armazenamento local de autenticacao do CodeBuddy CN e chamada dos servicos de credenciais do sistema para descriptografar e recriptografar. Os dados sao processados somente localmente.",
-      "permission": "Escopo de permissao: ler o banco de autenticacao do CodeBuddy CN (state.vscdb), chamar recursos de credenciais do sistema (Keychain do macOS / DPAPI do Windows / Secret Service do Linux) para descriptografar e regravar.",
+      "title": "Informacoes de gerenciamento de conta do WorkBuddy Code CN (clique para expandir/recolher)",
+      "desc": "A troca de conta requer leitura do armazenamento local de autenticacao do WorkBuddy Code CN e chamada dos servicos de credenciais do sistema para descriptografar e recriptografar. Os dados sao processados somente localmente.",
+      "permission": "Escopo de permissao: ler o banco de autenticacao do WorkBuddy Code CN (state.vscdb), chamar recursos de credenciais do sistema (Keychain do macOS / DPAPI do Windows / Secret Service do Linux) para descriptografar e regravar.",
       "network": "O login, a renovação e a consulta da cota enviam os tokens necessários para copilot.tencent.com ou codebuddy.cn. O login por código QR também usa o WeChat. Os arquivos de login e as chaves do sistema ficam neste dispositivo."
     },
     "import": {
-      "localDesc": "Importe dados de conta do cliente local do CodeBuddy CN ou de um arquivo JSON.",
-      "localClient": "Importar do CodeBuddy CN local"
+      "localDesc": "Importe dados de conta do cliente local do WorkBuddy Code CN ou de um arquivo JSON.",
+      "localClient": "Importar do WorkBuddy Code CN local"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "A multiinstância CodeBuddy CN é compatível apenas com macOS, Windows e Linux."
+        "descPlatform": "A multiinstância WorkBuddy Code CN é compatível apenas com macOS, Windows e Linux."
       }
     },
     "syncFailed": "Falha na sincronização: {{error}}",
@@ -11619,7 +11651,7 @@
       "rpcConnected": "RPC ativo",
       "noPlatformsAvailable": "Nenhuma plataforma ou conta vinculada encontrada",
       "sharedCodebuddySlot": "Slot CodeBuddy compartilhado",
-      "sharedCodebuddySlotDesc": "O Orca compartilha um único slot codebuddy entre CodeBuddy e CodeBuddy CN; ativar um alterna o padrão ativo.",
+      "sharedCodebuddySlotDesc": "O Orca compartilha um único slot codebuddy entre CodeBuddy e WorkBuddy Code CN; ativar um alterna o padrão ativo.",
       "activeTag": "Ativo",
       "useInOrca": "Usar no Orca",
       "removeConfirmDesc": "Remover {{name}} da lista do Orca? A conta original no Cockpit não será excluída."

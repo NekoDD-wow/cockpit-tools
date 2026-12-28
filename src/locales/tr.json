@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "Arayüz düzeni",
+    "classic": "Klasik",
+    "modern": "Yeni",
+    "shared": "Hesaplarınız, ayarlarınız ve verileriniz korunur.",
+    "hint": "Düzeni Ayarlar → Görünüm bölümünden değiştirebilirsiniz.",
+    "choose": "Arayüz düzenini seçin",
+    "classicSummary": "Pano ve kartlar üzerinde doğrudan işlemler",
+    "modernSummary": "Çalışma alanı ve özelleştirilebilir kısayollar"
+  },
   "workspaceUi": {
     "frequent": "Sık kullanılanlar",
     "recent": "Son kullanılanlar",
@@ -552,6 +562,22 @@
     "remainingQuota": "Kalan kota",
     "secondUnit": "sn",
     "diagnosticOriginal": "Özgün hata iletisi",
+    "quickActions": {
+      "customize": "Kısayolları özelleştir",
+      "pin": "Başa sabitle",
+      "unpin": "Sabitlemeyi kaldır",
+      "reorder": "Sıralamak için sürükle",
+      "auto": "Yer varsa göster",
+      "hide": "Diğer menüsünde tut",
+      "fill": "Boş alanı doldur",
+      "provider": "Sağlayıcı değiştir",
+      "path": "Başlatma yolu",
+      "failed": "Kaydedilemedi. Tekrar deneyin.",
+      "pinned": "Sabitlenenler",
+      "automatic": "Yer varsa göster",
+      "more": "Yalnızca Diğer menüsünde",
+      "shortOnSpace": "Yer açılana kadar Diğer menüsünde"
+    },
     "moreActions": "Diğer işlemler",
     "activeFilters": "Filtreler · {{count}}",
     "commonSettings": "Sık kullanılan ayarlar",
@@ -1078,7 +1104,7 @@
         "manualCallbackLabel": "Geri çağrı URL'sini manuel gir",
         "manualCallbackPlaceholder": "Tam geri çağrı URL'sini yapıştırın, örn: http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "WeChat geliştirici araçlarıyla giriş yap",
-        "devtoolsDesc": "CodeBuddy CN hesabını eklemek için QR kodunu WeChat ile tarayın ve oturum açmayı onaylayın."
+        "devtoolsDesc": "WorkBuddy Code CN hesabını eklemek için QR kodunu WeChat ile tarayın ve oturum açmayı onaylayın."
       },
       "refreshAll": "Tümünü yenile",
       "accountListFailed": "Hesap listesi yüklenemedi",
@@ -1378,6 +1404,7 @@
       "settings": "Ayarlar"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
     "accounts": "Hesaplar",
@@ -1403,7 +1430,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN​",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN​",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "zed": "Zed Platformu",
     "expandSidebar": "Kenar çubuğunu genişlet",
@@ -1481,7 +1508,7 @@
     "editChildPlatform": "Alt platformu düzenle",
     "setAsDefaultInGroup": "Bu grupta varsayılan platform olarak ayarla",
     "removeFromGroup": "Gruptan kaldır",
-    "sidebarSelectedUnlimited": "Seçilen ({count})",
+    "sidebarSelectedUnlimited": "Seçilen ({{count}})",
     "tipWithGroupsUnlimited": "Seçili platformları ve grupları manuel olarak sıralayın",
     "enabledToggle": "Etkin",
     "groupEnabledHint": "Gruptaki tüm platformları birlikte etkinleştir veya devre dışı bırak",
@@ -2154,14 +2181,14 @@
       "currentAccountRefreshRequiresAutoRefresh": "Mevcut hesap yenilemeyi yapılandırmak için önce \"Kota Otomatik Yenileme\" özelliğini etkinleştirin.",
       "currentAccountRefreshManagedByQuotaCapsule": "Kota göstergesi canlı güncelliyor. Eşitleme durduğunda arka planda yenileme devam eder.",
       "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "Canlı güncellemeler kota göstergesi üzerinden etkin. Yalnızca bağlantı kesildiğinde arka plan yedek yoklaması istiyorsanız \"Kota Otomatik Yenileme\"yi etkinleştirin.",
-      "codebuddyCnAppPath": "CodeBuddy CN Uygulama Yolu",
+      "codebuddyCnAppPath": "WorkBuddy Code CN Uygulama Yolu",
       "codebuddyCnAppPathDesc": "Boş bırakırsanız varsayılan yol kullanılır",
       "codebuddyCnAppPathPlaceholder": "Varsayılan yol",
-      "codebuddyCnAutoRefresh": "CodeBuddy CN Otomatik Kota Yenileme",
+      "codebuddyCnAutoRefresh": "WorkBuddy Code CN Otomatik Kota Yenileme",
       "codebuddyCnAutoRefreshDesc": "Arka planda otomatik yenileme sıklığı",
       "codebuddyCnPathReset": "Varsayılana Sıfırla",
       "codebuddyCnPathSelect": "Seç",
-      "codebuddyCnSettingsTitle": "CodeBuddy CN Ayarları",
+      "codebuddyCnSettingsTitle": "WorkBuddy Code CN Ayarları",
       "zcodeAppPath": "ZCode Başlatma Yolu",
       "zcodeAppPathDesc": "Varsayılan yol için boş bırakın",
       "qoderAppPath": "Qoder Uygulama Yolu",
@@ -3957,6 +3984,8 @@
         "waitSeconds": "Her oturumun hazır olması için en uzun bekleme süresi (saniye)",
         "quotaRecovery": "Bu hesabın kotası yenilendiğinde devam et",
         "quotaRecoveryHint": "Kota yenilenirken Cockpit bu oturumda devam eden turu izler. Kota tükendiği için tur başarısız olursa aynı hesapla aynı çalışma alanında yeniden çalışmak mümkün olduğunda Cockpit devam istemini yalnızca bir kez gönderir. Masaüstü oturumunun Cockpit üzerinden başlatılmış olması gerekir.",
+        "quotaSwitch": "Otomatik hesap değişiminden sonra da sürdür",
+        "quotaSwitchHint": "Otomatik geçiş ve kota yenileme gerekir. Seçilen konuşma ve bağlamı, geçiş kapsamındaki başka bir hesaba veya çalışma alanına gönderilebilir. Elle geçiş bu seçeneği tetiklemez.",
         "allRunning": "Durdurmadan önce çalışan tüm oturumlar",
         "allRunningHint": "Yalnızca masaüstü örnekleri için. Codex’in görevleri sürdürmesi beklenir, ardından bu durdurma nedeniyle hâlâ kesintide olan her oturuma aşağıdaki istem bir kez gönderilir.",
         "title": "Oturumu sürdür",
@@ -4968,7 +4997,7 @@
       "quotaSkipped": "Atlandı",
       "quotaExhausted": "Kota tükendiği için atlandı",
       "scheduleQuotaResetHint": "Görev, hesabın en son kaydedilen kota sıfırlama zamanına göre tetiklenir. Codex otomatik yenileme aralığı mevcut ayarda kalır.",
-      "scheduleQuotaResetSummary": "Kota sıfırlamasından sonra çalıştır",
+      "scheduleQuotaResetSummary": "Kota sıfırlamasından sonra çalıştır ({{window}})",
       "quotaResetWindowLabel": "Sıfırlama penceresi tetikleme koşulu",
       "quotaResetWindowHint": "primary_window genellikle 5 saatlik kotayı ifade eder. Ücretsiz kullanıcılar için primary_window haftalık kotayı ifade edebilir ve aboneliğe göre değişebilir.",
       "quotaResetDelayLabel": "Sıfırlama sonrası bekleme",
@@ -5966,6 +5995,8 @@
       "accessTokenOnlyUsableDetail": "Abonelik uç noktası sınırlı, ancak kota ve Codex kullanımı normal çalışıyor"
     },
     "switchProgress": {
+      "desktopMismatch": "Codex masaüstü oturumu eşleşmiyor",
+      "desktopMismatchHint": "Ayarlar kaydedildi ancak her iki kontrolde de Codex masaüstünde farklı bir hesap veya çalışma alanı bulundu. Devam etmeden önce uygulamadaki oturumu kontrol edin.",
       "completed": "Geçiş tamamlandı",
       "needsAttention": "İşlem gerekli",
       "steps": {
@@ -7629,6 +7660,7 @@
       "firstResponseHint": "Yeni Responses akış isteklerinde süre, ağ geçidi istek gövdesini işledikten sonra başlar ve üst sunucunun ilk yanıt olayında biter. Bağlantıyı canlı tutma sinyalleri ve hız sınırı bildirimleri atlanır.",
       "unavailable": "Henüz tanılama yok. Daha sonra yenileyin. Eski istekler sonradan doldurulmaz.",
       "attempts": "Denemeler",
+      "accountQueueTimeout": "Hesabın yerel eşzamanlı istek kuyruğunda bekleme süresi doldu. İstek sağlayıcıya gönderilmedi.",
       "noAttempts": "Deneme geçmişi kaydedilmedi.",
       "detailTruncated": "Boyut sınırı nedeniyle bazı tanılama kayıtları atlandı.",
       "payloads": "İstek kopyaları",
@@ -8161,7 +8193,7 @@
       "appPath": "Trae Yolu"
     },
     "codebuddyCn": {
-      "appPath": "CodeBuddy CN Yolu"
+      "appPath": "WorkBuddy Code CN Yolu"
     },
     "workbuddy": {
       "title": "WorkBuddy Ayarları",
@@ -9092,7 +9124,7 @@
       "cliCheckFailed": "CodeBuddy CLI kullanılabilirliği denetlenemedi.",
       "accountMissing": "Kayıtlı hesap bulunamadı.",
       "accountUnreadable": "Kayıtlı hesap okunamadı.",
-      "credentialMissing": "Bu hesabın erişim belirteci yok. CodeBuddy veya CodeBuddy CN’de yeniden yetkilendirin.",
+      "credentialMissing": "Bu hesabın erişim belirteci yok. CodeBuddy veya WorkBuddy Code CN’de yeniden yetkilendirin.",
       "workingDirInvalid": "Var olan bir çalışma klasörü seçin.",
       "nameRequired": "Örnek için bir ad girin.",
       "instanceMissing": "Örnek bulunamadı.",
@@ -9104,25 +9136,25 @@
     }
   },
   "codebuddyCn": {
-    "title": "CodeBuddy CN Hesap Yönetimi",
-    "noAccounts": "CodeBuddy CN hesabı yok",
-    "addAccount": "CodeBuddy CN Hesabı Ekle",
-    "search": "CodeBuddy CN hesaplarını ara...",
-    "oauthDesc": "Tarayıcınızda CodeBuddy CN yetkilendirme sayfasını açmak için aşağıdaki düğmeye tıklayın.",
-    "tokenDesc": "CodeBuddy CN erişim belirtecinizi yapıştırın:",
+    "title": "WorkBuddy Code CN Hesap Yönetimi",
+    "noAccounts": "WorkBuddy Code CN hesabı yok",
+    "addAccount": "WorkBuddy Code CN Hesabı Ekle",
+    "search": "WorkBuddy Code CN hesaplarını ara...",
+    "oauthDesc": "Tarayıcınızda WorkBuddy Code CN yetkilendirme sayfasını açmak için aşağıdaki düğmeye tıklayın.",
+    "tokenDesc": "WorkBuddy Code CN erişim belirtecinizi yapıştırın:",
     "flowNotice": {
-      "title": "CodeBuddy CN hesap yönetimi bilgisi (genişlet/daralt için tıklayın)",
-      "desc": "Hesap değiştirme için CodeBuddy CN yerel kimlik doğrulama deposu okunur ve şifre çözme/yeniden şifreleme için sistem kimlik bilgisi servisleri çağrılır. Veriler yalnızca yerelde işlenir.",
-      "permission": "İzin kapsamı: CodeBuddy CN kimlik veritabanını (state.vscdb) okuma; şifre çözme/geri yazma için sistem kimlik yeteneklerini çağırma (macOS Keychain / Windows DPAPI / Linux Secret Service).",
+      "title": "WorkBuddy Code CN hesap yönetimi bilgisi (genişlet/daralt için tıklayın)",
+      "desc": "Hesap değiştirme için WorkBuddy Code CN yerel kimlik doğrulama deposu okunur ve şifre çözme/yeniden şifreleme için sistem kimlik bilgisi servisleri çağrılır. Veriler yalnızca yerelde işlenir.",
+      "permission": "İzin kapsamı: WorkBuddy Code CN kimlik veritabanını (state.vscdb) okuma; şifre çözme/geri yazma için sistem kimlik yeteneklerini çağırma (macOS Keychain / Windows DPAPI / Linux Secret Service).",
       "network": "Oturum açma, yenileme ve kota sorgulama için gerekli hesap belirteçleri copilot.tencent.com veya codebuddy.cn adresine gönderilir. QR koduyla girişte WeChat de kullanılır. Oturum dosyaları ve sistem anahtarları bu cihazda kalır."
     },
     "import": {
-      "localDesc": "Hesap verilerini yerel CodeBuddy CN istemcisinden veya bir JSON dosyasından içe aktarın.",
-      "localClient": "Yerel CodeBuddy CN'den içe aktar"
+      "localDesc": "Hesap verilerini yerel WorkBuddy Code CN istemcisinden veya bir JSON dosyasından içe aktarın.",
+      "localClient": "Yerel WorkBuddy Code CN'den içe aktar"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "CodeBuddy CN çoklu örneği yalnızca macOS, Windows ve Linux'ta desteklenir."
+        "descPlatform": "WorkBuddy Code CN çoklu örneği yalnızca macOS, Windows ve Linux'ta desteklenir."
       }
     },
     "syncFailed": "Senkronizasyon başarısız: {{error}}",
@@ -11619,7 +11651,7 @@
       "rpcConnected": "RPC Bağlı",
       "noPlatformsAvailable": "Eşleşen platform veya bağlı hesap yok",
       "sharedCodebuddySlot": "Ortak CodeBuddy Yuvası",
-      "sharedCodebuddySlotDesc": "Orca, CodeBuddy ve CodeBuddy CN için tek bir codebuddy yuvası paylaşır; birini etkinleştirmek varsayılanı değiştirir.",
+      "sharedCodebuddySlotDesc": "Orca, CodeBuddy ve WorkBuddy Code CN için tek bir codebuddy yuvası paylaşır; birini etkinleştirmek varsayılanı değiştirir.",
       "activeTag": "Etkin",
       "useInOrca": "Orca’da Kullan",
       "removeConfirmDesc": "{{name}} Orca listesinden kaldırılsın mı? Cockpit içindeki asıl hesap silinmez."

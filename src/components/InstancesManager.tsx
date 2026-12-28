@@ -3,6 +3,7 @@ import { CodexConfigMaintenance } from './codex/CodexConfigMaintenance';
 import { CodexWslCommand } from "./codex/CodexWslCommand";
 import type { CodexServiceModelScope } from "../utils/codexModelRoutingValue";
 import { AccountOverviewToolbar } from './AccountOverviewToolbar';
+import { QuickActions } from './quick-actions/QuickActions';
 import { ResponsiveDisclosure } from './ResponsiveDisclosure';
 import { isLaunchPathApp, readInvalidWorkbuddyPath, readMissingLaunchPathApp } from '../utils/appLaunchPath';
 import { containsWithScrollbar } from '../utils/scrollbarContainment';
@@ -2678,18 +2679,18 @@ export function InstancesManager<TAccount extends AccountLike>({
           >
             <Plus size={16} />
           </button>
-          <button
-            className="btn btn-secondary icon-only"
-            onClick={handleRefresh}
-            disabled={refreshing || bulkActionLoading || restartingAll}
-            title={t("instances.actions.refresh", "刷新")}
-            aria-label={t("instances.actions.refresh", "刷新")}
-          >
-            <RefreshCw size={16} className={refreshing ? "icon-spin" : ""} />
-          </button>
-          <ResponsiveDisclosure>
+          <QuickActions variant="toolbar" scope={`${appType}.instances.toolbar`}>
+            <button data-quick="refresh"
+              className="btn btn-secondary icon-only"
+              onClick={handleRefresh}
+              disabled={refreshing || bulkActionLoading || restartingAll}
+              title={t("instances.actions.refresh", "刷新")}
+              aria-label={t("instances.actions.refresh", "刷新")}
+            >
+              <RefreshCw size={16} className={refreshing ? "icon-spin" : ""} />
+            </button>
             {!isGrokApp && (
-              <button
+              <button data-quick="start-all"
                 className="btn btn-secondary icon-only"
                 onClick={handleStartAll}
                 disabled={bulkActionLoading || restartingAll}
@@ -2700,7 +2701,7 @@ export function InstancesManager<TAccount extends AccountLike>({
               </button>
             )}
             {supportsStopControl && (
-              <button
+              <button data-quick="stop-all" data-quick-menu
                 className="btn btn-secondary icon-only"
                 onClick={handleCloseAll}
                 disabled={bulkActionLoading || restartingAll}
@@ -2711,7 +2712,7 @@ export function InstancesManager<TAccount extends AccountLike>({
               </button>
             )}
             {toolbarExtraActions}
-          </ResponsiveDisclosure>
+          </QuickActions>
         </div>
       </AccountOverviewToolbar>
 
@@ -2819,7 +2820,7 @@ export function InstancesManager<TAccount extends AccountLike>({
                     "请先绑定账号后再显示悬浮框",
                   );
             const floatingAction = (
-              <button
+              <button data-quick="floating"
                 className="icon-button"
                 title={floatingCardActionTitle}
                 onClick={() => void handleShowFloatingCard(instance)}
@@ -2835,7 +2836,7 @@ export function InstancesManager<TAccount extends AccountLike>({
             );
             const locateFirst = instance.running && !isTerminalLaunchInstance;
             const startAction = (
-              <button
+              <button data-quick="start"
                 className={!locateFirst ? "icon-button workspace-instance-primary" : "icon-button"}
                 title={t("instances.actions.start", "启动")}
                 onClick={() => handleStart(instance)}
@@ -2858,7 +2859,7 @@ export function InstancesManager<TAccount extends AccountLike>({
             const windowActions = (
               <>
                 {!isTerminalLaunchInstance && !locateFirst && (
-                  <button
+                  <button data-quick="locate"
                     className="icon-button"
                     title={t("instances.actions.openWindow", "定位窗口")}
                     onClick={() => handleLocateInstance(instance)}
@@ -2873,7 +2874,7 @@ export function InstancesManager<TAccount extends AccountLike>({
                   </button>
                 )}
                 {!isTerminalLaunchInstance && (
-                  <button
+                  <button data-quick="stop" data-quick-menu
                     className="icon-button danger"
                     title={t("instances.actions.stop", "停止")}
                     onClick={() => handleStop(instance)}
@@ -2887,7 +2888,7 @@ export function InstancesManager<TAccount extends AccountLike>({
                     <Square size={16} />
                   </button>
                 )}
-                <button
+                <button data-quick="duplicate"
                   className="icon-button"
                   title={t("instances.actions.duplicate")}
                   onClick={() => openDuplicateModal(instance)}
@@ -2900,7 +2901,7 @@ export function InstancesManager<TAccount extends AccountLike>({
               </>
             );
             const editAction = (
-              <button
+              <button data-quick="edit"
                 className="icon-button"
                 title={t("instances.actions.edit", "编辑")}
                 onClick={() => openEditModal(instance)}
@@ -2912,7 +2913,7 @@ export function InstancesManager<TAccount extends AccountLike>({
               </button>
             );
             const deleteAction = (
-              <button
+              <button data-quick="delete" data-quick-menu
                 className="icon-button danger"
                 title={t("common.delete", "删除")}
                 onClick={() => handleDelete(instance)}
@@ -3043,26 +3044,26 @@ export function InstancesManager<TAccount extends AccountLike>({
                 </div>
 
                 <div className="instance-actions">
-                  {onManageInstanceProviders && (
-                    <button
-                      className="icon-button"
-                      title={t("t3code.providerWorkspace.linkTab")}
-                      onClick={() => onManageInstanceProviders(instance)}
-                      disabled={
-                        isInstanceBusy || restartingAll || bulkActionLoading
-                      }
-                    >
-                      <Link2 size={16} />
-                    </button>
-                  )}
                   {locateFirst ? locateAction : startAction}
-                  {editAction}
-                  <ResponsiveDisclosure variant="row">
+                  <QuickActions variant="instance" scope={`${appType}.instances.instance`}>
+                    {onManageInstanceProviders && (
+                      <button data-quick="provider"
+                        className="icon-button"
+                        title={t("t3code.providerWorkspace.linkTab")}
+                        onClick={() => onManageInstanceProviders(instance)}
+                        disabled={
+                          isInstanceBusy || restartingAll || bulkActionLoading
+                        }
+                      >
+                        <Link2 size={16} />
+                      </button>
+                    )}
+                    {editAction}
                     {locateFirst && startAction}
                     {windowActions}
                     {floatingAction}
                     {deleteAction}
-                  </ResponsiveDisclosure>
+                  </QuickActions>
                 </div>
               </div>
             );

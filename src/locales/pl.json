@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "Układ interfejsu",
+    "classic": "Klasyczny",
+    "modern": "Nowy",
+    "shared": "Konta, ustawienia i dane zostaną zachowane.",
+    "hint": "Zmień układ w sekcji Ustawienia → Wygląd.",
+    "choose": "Wybierz układ",
+    "classicSummary": "Pulpit z działaniami na kartach",
+    "modernSummary": "Obszar roboczy z własnymi skrótami"
+  },
   "workspaceUi": {
     "frequent": "Często używane",
     "recent": "Ostatnio używane",
@@ -552,6 +562,22 @@
     "remainingQuota": "Pozostały limit",
     "secondUnit": "s",
     "diagnosticOriginal": "Oryginalny komunikat błędu",
+    "quickActions": {
+      "customize": "Dostosuj skróty",
+      "pin": "Przypnij na początku",
+      "unpin": "Odepnij",
+      "reorder": "Przeciągnij, aby zmienić kolejność",
+      "auto": "Pokaż, gdy jest miejsce",
+      "hide": "Zostaw w sekcji Więcej",
+      "fill": "Wypełnij wolne miejsce",
+      "provider": "Zmień dostawcę",
+      "path": "Ścieżka uruchamiania",
+      "failed": "Nie udało się zapisać. Spróbuj ponownie.",
+      "pinned": "Przypięte",
+      "automatic": "Gdy jest miejsce",
+      "more": "Tylko w sekcji Więcej",
+      "shortOnSpace": "W sekcji Więcej do czasu zwolnienia miejsca"
+    },
     "moreActions": "Więcej działań",
     "activeFilters": "Filtry · {{count}}",
     "commonSettings": "Częste ustawienia",
@@ -958,11 +984,11 @@
       },
       "filter": {
         "all": "Wszystkie ({{count}})",
-        "enterprise": "PRZEDSIĘBIORSTWO (__MASKA_0__)",
-        "free": "GRATIS (__MASKA_0__)",
-        "pro": "PRO (__MASKA_0__)",
-        "business": "BIZNES (__MASKA_0__)",
-        "individual": "INDYWIDUALNE (__MASKA_0__)",
+        "enterprise": "PRZEDSIĘBIORSTWO ({{count}})",
+        "free": "GRATIS ({{count}})",
+        "pro": "PRO ({{count}})",
+        "business": "BIZNES ({{count}})",
+        "individual": "INDYWIDUALNE ({{count}})",
         "validAccounts": "Prawidłowe konta ({{count}})"
       },
       "filterLabel": "Filtr",
@@ -1078,7 +1104,7 @@
         "manualCallbackLabel": "Wprowadź ręcznie URL callback",
         "manualCallbackPlaceholder": "Wklej pełny URL callback, np. http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "Zaloguj się przez narzędzia deweloperskie WeChat",
-        "devtoolsDesc": "Zeskanuj kod QR w WeChat i potwierdź logowanie, aby dodać konto CodeBuddy CN."
+        "devtoolsDesc": "Zeskanuj kod QR w WeChat i potwierdź logowanie, aby dodać konto WorkBuddy Code CN."
       },
       "refreshAll": "Odśwież wszystko",
       "accountListFailed": "Nie udało się wczytać listy kont",
@@ -1378,6 +1404,7 @@
       "settings": "Opcje"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
     "accounts": "Konta",
@@ -1403,7 +1430,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN​",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN​",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "zed": "Platforma Zed",
     "expandSidebar": "Rozwiń pasek boczny",
@@ -1481,7 +1508,7 @@
     "editChildPlatform": "Edytuj platformę podrzędną",
     "setAsDefaultInGroup": "Ustaw jako domyślną platformę w tej grupie",
     "removeFromGroup": "Usuń z grupy",
-    "sidebarSelectedUnlimited": "Wybrano ({count})",
+    "sidebarSelectedUnlimited": "Wybrano ({{count}})",
     "tipWithGroupsUnlimited": "Ręczne sortowanie wybranych platform i grup",
     "enabledToggle": "Włączone",
     "groupEnabledHint": "Włącz lub wyłącz wszystkie platformy w grupie",
@@ -1806,7 +1833,7 @@
       "force": {
         "title": "Wymuszony restart",
         "principle": "Identyfikuje procesy poprzez --user-data-dir i zamyka je siłą (SIGKILL / taskkill /F), a następnie uruchamia instancję docelową.",
-        "commandMac": "macOS/Linux: pkill -9 -f \"--katalog-danych-użytkownika __MASKA_0__\"",
+        "commandMac": "macOS/Linux: pkill -9 -f \"--user-data-dir <dir>\"",
         "commandWin": "Windows: taskkill /F /PID <pid> (dopasowanie do --user-data-dir)",
         "pros": "Może precyzyjnie zrestartować pojedynczą instancję.",
         "cons": "Może spowodować ostrzeżenie o „nieoczekiwanym zamknięciu”, ryzyko utraty niezapisanych danych."
@@ -2154,14 +2181,14 @@
       "currentAccountRefreshRequiresAutoRefresh": "Aby skonfigurować odświeżanie bieżącego konta, najpierw włącz „Automatyczne odświeżanie limitu”.",
       "currentAccountRefreshManagedByQuotaCapsule": "Wskaźnik aktualizuje limit na żywo. Po przerwaniu synchronizacji wraca odświeżanie w tle.",
       "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "Aktualizacje na żywo są aktywne przez wskaźnik limitu. Włącz „Automatyczne odświeżanie limitu” tylko wtedy, gdy chcesz rezerwowego odpytywania w tle po rozłączeniu.",
-      "codebuddyCnAppPath": "Ścieżka aplikacji CodeBuddy CN",
+      "codebuddyCnAppPath": "Ścieżka aplikacji WorkBuddy Code CN",
       "codebuddyCnAppPathDesc": "Pozostaw puste, aby użyć domyślnej ścieżki",
       "codebuddyCnAppPathPlaceholder": "Domyślna ścieżka",
-      "codebuddyCnAutoRefresh": "Automatyczne odświeżanie limitu CodeBuddy CN",
+      "codebuddyCnAutoRefresh": "Automatyczne odświeżanie limitu WorkBuddy Code CN",
       "codebuddyCnAutoRefreshDesc": "Częstotliwość automatycznego odświeżania w tle",
       "codebuddyCnPathReset": "Przywróć domyślne",
       "codebuddyCnPathSelect": "Wybierz",
-      "codebuddyCnSettingsTitle": "Ustawienia CodeBuddy CN",
+      "codebuddyCnSettingsTitle": "Ustawienia WorkBuddy Code CN",
       "zcodeAppPath": "Ścieżka uruchamiania ZCode",
       "zcodeAppPathDesc": "Pozostaw puste, aby użyć ścieżki domyślnej",
       "qoderAppPath": "Ścieżka aplikacji Qoder",
@@ -2879,8 +2906,8 @@
     "filterLabel": "Filtruj konta",
     "filter": {
       "all": "Wszystkie ({{count}})",
-      "pro": "PRO (__MASKA_0__)",
-      "ultra": "ULTRA (__MASKA_0__)"
+      "pro": "PRO ({{count}})",
+      "ultra": "ULTRA ({{count}})"
     },
     "filters": {
       "all": "Wszystkie"
@@ -3370,7 +3397,7 @@
     },
     "format": {
       "noReply": "(Brak odpowiedzi)",
-      "durationMs": "__MASKA_0__ms",
+      "durationMs": "{{ms}}ms",
       "tokens": "tokeny={{prompt}}+{{completion}}={{total}}",
       "traceId": "identyfikator śledzenia={{traceId}}",
       "detailJoiner": ", ​",
@@ -3957,6 +3984,8 @@
         "waitSeconds": "Maksymalny czas oczekiwania na gotowość każdej sesji (sekundy)",
         "quotaRecovery": "Wznów po odnowieniu limitu tego konta",
         "quotaRecoveryHint": "Podczas odświeżania limitu Cockpit śledzi trwającą turę tej sesji. Jeśli tura zakończy się błędem z powodu wyczerpania limitu, Cockpit wyśle polecenie kontynuacji jeden raz, gdy znów będzie można pracować na tym samym koncie w tym samym obszarze roboczym. Wymagana jest sesja aplikacji komputerowej uruchomiona przez Cockpit.",
+        "quotaSwitch": "Wznów także po automatycznej zmianie konta",
+        "quotaSwitchHint": "Wymaga automatycznej zmiany konta i odświeżania limitów. Wybrana rozmowa i jej kontekst mogą trafić na inne dozwolone konto lub do innego obszaru roboczego. Zmiana ręczna nie aktywuje tej opcji.",
         "allRunning": "Wszystkie sesje aktywne przed zatrzymaniem",
         "allRunningHint": "Tylko dla aplikacji komputerowej. Po odczekaniu na wznowienie przez Codex poniższe polecenie zostanie wysłane raz do każdej sesji nadal przerwanej przez to zatrzymanie.",
         "title": "Wznawianie sesji",
@@ -3996,7 +4025,7 @@
         },
         "force": {
           "principle": "Identyfikuje procesy poprzez CODEX_HOME i zamyka je siłą (SIGKILL / taskkill /F), a następnie uruchamia instancję docelową.",
-          "commandMac": "macOS: pkill -9 -f \"CODEX_HOME=__MASKA_0__\"",
+          "commandMac": "macOS: pkill -9 -f \"CODEX_HOME=<dir>\"",
           "commandWin": "Windows: taskkill /F /PID <pid> (dopasowanie do CODEX_HOME)"
         }
       },
@@ -4754,8 +4783,8 @@
       "compact": "Widok kompaktowy"
     },
     "filter": {
-      "plus": "PLUS (__MASKA_0__)",
-      "team": "ZESPÓŁ (__MASKA_0__)"
+      "plus": "PLUS ({{count}})",
+      "team": "ZESPÓŁ ({{count}})"
     },
     "sort": {
       "weekly": "Limit tygodniowy",
@@ -4968,7 +4997,7 @@
       "quotaSkipped": "Pominięto",
       "quotaExhausted": "Pominięto z powodu wyczerpania limitu",
       "scheduleQuotaResetHint": "Zadanie uruchomi się według ostatniego zapisanego czasu resetu limitu konta. Interwał automatycznego odświeżania Codex pozostanie bez zmian.",
-      "scheduleQuotaResetSummary": "Uruchom po resecie limitu",
+      "scheduleQuotaResetSummary": "Uruchom po resecie limitu ({{window}})",
       "quotaResetWindowLabel": "Warunek wyzwalania okna resetu",
       "quotaResetWindowHint": "primary_window zwykle odpowiada limitowi 5-godzinnemu. U użytkowników darmowych primary_window może odpowiadać limitowi tygodniowemu i różnić się zależnie od subskrypcji.",
       "quotaResetDelayLabel": "Opóźnienie po resecie",
@@ -5966,6 +5995,8 @@
       "accessTokenOnlyUsableDetail": "Endpoint subskrypcji jest ograniczony, ale limit i użycie Codex działają normalnie"
     },
     "switchProgress": {
+      "desktopMismatch": "Niezgodne logowanie w aplikacji Codex",
+      "desktopMismatchHint": "Ustawienia zapisano, ale dwie kontrole wykryły inne konto lub obszar roboczy w aplikacji Codex. Zanim przejdziesz dalej, sprawdź dane logowania w aplikacji.",
       "completed": "Przełączanie zakończone",
       "needsAttention": "Wymagane działanie",
       "steps": {
@@ -7629,6 +7660,7 @@
       "firstResponseHint": "W nowych żądaniach strumieniowych Responses czas jest mierzony od przetworzenia treści żądania przez bramę do pierwszego zdarzenia odpowiedzi serwera nadrzędnego. Sygnały podtrzymania połączenia i powiadomienia o limitach są pomijane.",
       "unavailable": "Brak danych diagnostycznych. Odśwież później. Starsze żądania nie są uzupełniane.",
       "attempts": "Próby",
+      "accountQueueTimeout": "Upłynął czas oczekiwania w lokalnej kolejce równoległych żądań konta. Żądanie nie zostało wysłane do dostawcy.",
       "noAttempts": "Nie zapisano historii prób.",
       "detailTruncated": "Część diagnostyki pominięto z powodu limitu rozmiaru.",
       "payloads": "Kopie żądań",
@@ -8161,7 +8193,7 @@
       "appPath": "Ścieżka Trae"
     },
     "codebuddyCn": {
-      "appPath": "Ścieżka CodeBuddy CN"
+      "appPath": "Ścieżka WorkBuddy Code CN"
     },
     "workbuddy": {
       "title": "Ustawienia WorkBuddy",
@@ -8366,7 +8398,7 @@
       "estimatedResetOn": "Szacowane użycie resetuje się {{date}}",
       "bonusUsageLine": "{{used}} użyto / łącznie {{total}}",
       "planUsageCoveredLine": "{{used}} używana / {{total}} uwzględniona w planie",
-      "expiryDays": "__MASKA_0__ dni",
+      "expiryDays": "{{days}} dni",
       "expiryUnknown": "—​",
       "resetNow": "Zresetuj wkrótce",
       "resetInHours": "Resetuje się za {{hours}}h",
@@ -8510,7 +8542,7 @@
     "historyEmpty": "Brak zapisów",
     "historyClear": "Wyczyść",
     "historyScoreShort": "Wynik {{score}}",
-    "historyLevelShort": "Poziom __MASKA_0__",
+    "historyLevelShort": "Poziom {{level}}",
     "historyDurationShort": "Czas {{duration}}",
     "historyReasonGameOver": "Koniec gry",
     "historyReasonManualExit": "Ręczne wyjście",
@@ -9092,7 +9124,7 @@
       "cliCheckFailed": "Nie udało się sprawdzić dostępności CodeBuddy CLI.",
       "accountMissing": "Nie znaleziono zapisanego konta.",
       "accountUnreadable": "Nie udało się odczytać zapisanego konta.",
-      "credentialMissing": "Konto nie ma tokenu dostępu. Autoryzuj je ponownie w CodeBuddy lub CodeBuddy CN.",
+      "credentialMissing": "Konto nie ma tokenu dostępu. Autoryzuj je ponownie w CodeBuddy lub WorkBuddy Code CN.",
       "workingDirInvalid": "Wybierz istniejący folder roboczy.",
       "nameRequired": "Podaj nazwę instancji.",
       "instanceMissing": "Nie znaleziono instancji.",
@@ -9104,25 +9136,25 @@
     }
   },
   "codebuddyCn": {
-    "title": "Zarządzanie kontami CodeBuddy CN",
-    "noAccounts": "Brak kont CodeBuddy CN",
-    "addAccount": "Dodaj konto CodeBuddy CN",
-    "search": "Szukaj kont CodeBuddy CN...",
-    "oauthDesc": "Kliknij przycisk poniżej, aby otworzyć stronę autoryzacji CodeBuddy CN w przeglądarce.",
-    "tokenDesc": "Wklej token dostępu CodeBuddy CN:",
+    "title": "Zarządzanie kontami WorkBuddy Code CN",
+    "noAccounts": "Brak kont WorkBuddy Code CN",
+    "addAccount": "Dodaj konto WorkBuddy Code CN",
+    "search": "Szukaj kont WorkBuddy Code CN...",
+    "oauthDesc": "Kliknij przycisk poniżej, aby otworzyć stronę autoryzacji WorkBuddy Code CN w przeglądarce.",
+    "tokenDesc": "Wklej token dostępu WorkBuddy Code CN:",
     "flowNotice": {
-      "title": "Informacje o zarządzaniu kontami CodeBuddy CN (kliknij, aby rozwinąć/zwinąć)",
-      "desc": "Przełączanie kont wymaga odczytu lokalnego magazynu uwierzytelniania CodeBuddy CN oraz wywołania systemowych usług poświadczeń do odszyfrowania/ponownego zaszyfrowania. Dane są przetwarzane wyłącznie lokalnie.",
-      "permission": "Zakres uprawnień: odczyt bazy uwierzytelniania CodeBuddy CN (state.vscdb), wywołanie systemowych mechanizmów poświadczeń (macOS Keychain / Windows DPAPI / Linux Secret Service) do odszyfrowania i zapisu zwrotnego.",
+      "title": "Informacje o zarządzaniu kontami WorkBuddy Code CN (kliknij, aby rozwinąć/zwinąć)",
+      "desc": "Przełączanie kont wymaga odczytu lokalnego magazynu uwierzytelniania WorkBuddy Code CN oraz wywołania systemowych usług poświadczeń do odszyfrowania/ponownego zaszyfrowania. Dane są przetwarzane wyłącznie lokalnie.",
+      "permission": "Zakres uprawnień: odczyt bazy uwierzytelniania WorkBuddy Code CN (state.vscdb), wywołanie systemowych mechanizmów poświadczeń (macOS Keychain / Windows DPAPI / Linux Secret Service) do odszyfrowania i zapisu zwrotnego.",
       "network": "Podczas logowania, odnawiania sesji i sprawdzania limitu wymagane tokeny konta są wysyłane do copilot.tencent.com lub codebuddy.cn. Logowanie kodem QR korzysta też z WeChat. Pliki logowania i klucze systemowe pozostają na tym urządzeniu."
     },
     "import": {
-      "localDesc": "Importuj dane konta z lokalnego klienta CodeBuddy CN lub z pliku JSON.",
-      "localClient": "Importuj z lokalnego CodeBuddy CN"
+      "localDesc": "Importuj dane konta z lokalnego klienta WorkBuddy Code CN lub z pliku JSON.",
+      "localClient": "Importuj z lokalnego WorkBuddy Code CN"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "Wiele instancji CodeBuddy CN jest obsługiwane tylko na macOS, Windows i Linux."
+        "descPlatform": "Wiele instancji WorkBuddy Code CN jest obsługiwane tylko na macOS, Windows i Linux."
       }
     },
     "syncFailed": "Synchronizacja nie powiodła się: {{error}}",
@@ -11619,7 +11651,7 @@
       "rpcConnected": "RPC aktywne",
       "noPlatformsAvailable": "Brak pasujących platform lub powiązanych kont",
       "sharedCodebuddySlot": "Wspólny slot CodeBuddy",
-      "sharedCodebuddySlotDesc": "Orca współdzieli jeden slot codebuddy między CodeBuddy i CodeBuddy CN; aktywacja jednego przełącza domyślne konto.",
+      "sharedCodebuddySlotDesc": "Orca współdzieli jeden slot codebuddy między CodeBuddy i WorkBuddy Code CN; aktywacja jednego przełącza domyślne konto.",
       "activeTag": "Aktywne",
       "useInOrca": "Użyj w Orca",
       "removeConfirmDesc": "Usunąć {{name}} z listy Orca? Oryginalne konto w Cockpit nie zostanie usunięte."

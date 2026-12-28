@@ -113,6 +113,8 @@ Older IDE versions with separate SQLite sign-ins can run multiple instances unde
 
 > ![Codex Accounts](docs/images/codex_list.png)
 
+For ACP agents reporting positive context occupancy through the Codex API, read `metadata.cockpit_acp_context_used` and optionally `metadata.cockpit_acp_context_window` on the Responses object (for streams, see `response.metadata` in `response.completed`). Both are decimal strings in tokens. Missing values mean unknown. These gauges can appear without per-inference `usage` and must be excluded from billing.
+
 #### 3.1 Codex Multi-Instance
 
 **Windows plugin sign-in**  Windows may open the default instance for a browser callback to `codex://`. If the initiating instance stays disconnected and the default instance logs `pending_state_missing`, start and finish the connection with the intended account in the default instance. For GitHub access in a separate instance, configure and authorize GitHub MCP Server (STDIO) there. This leaves the desktop GitHub plugin disconnected. Keep callback URLs private.
@@ -514,6 +516,19 @@ cargo run --locked --package cockpit-cli -- list codex --json
 cargo run --locked --package cockpit-cli -- switch codex "your-account-id" --json
 cargo run --locked --package cockpit-cli -- switch cursor "your-account-id" --json
 ```
+
+#### Headless quota queries
+
+Read saved accounts without starting the desktop app. Set `COCKPIT_TOOLS_DATA_DIR` for a custom data directory. Pass `codex`, `cursor`, `copilot` or `antigravity`, or omit the platform to query all four.
+
+```bash
+cockpit-cli quota --json
+cockpit-cli quota codex --refresh --json
+```
+
+The default reads saved data (`cached`). Add `--refresh` to query providers with existing credentials (`live`). Results stay in this process and the active account is unchanged. Codex API keys have no quota windows. Online queries skip Codex accounts requiring reauthentication, disabled Antigravity accounts and accounts on either platform with a per-account proxy.
+
+Check each account's `status`. A skipped or unsuccessful refresh returns `stale` with cached data or `failed` without it. Missing or unsupported data is `unavailable`. Each window reports `usedPercent`. JSON timestamps (`updatedAt`, `resetAt`) are Unix seconds or `null` when unknown.
 
 #### Account automation
 

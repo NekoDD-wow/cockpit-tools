@@ -82,7 +82,7 @@ const workbuddyPlatformConfig: CodebuddySuiteAccountsPlatformConfig<WorkbuddyAcc
   importLocalClientDefault: '从本机 WorkBuddy 导入',
   accountSync: {
     source: 'WorkBuddy',
-    destination: 'CodeBuddy CN',
+    destination: 'WorkBuddy Code CN',
     run: syncWorkbuddyToCodebuddyCn,
     successMessage: (t, count) => t('common.shared.token.importSuccessMsg', '成功导入 {{count}} 个账号', { count }),
     failedMessage: (t, error) => t('common.shared.token.importFailedMsg', '导入失败: {{error}}', { error }),
@@ -196,7 +196,7 @@ export function WorkbuddyAccountsPage() {
     // 每张卡片操作栏里的探测入口：点一下直接带上该账号打开探测弹窗
     onBatchProbe: () => { setProbeAccountId(null); setProbeOpen(true); },
     renderCardActionExtra: (account) => (
-      <button
+      <button data-quick="probe"
         type="button"
         className="card-action-btn"
         onClick={() => { setProbeOpen(false); setProbeAccountId(account.id); }}

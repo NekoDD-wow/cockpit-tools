@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "介面配置",
+    "classic": "經典版",
+    "modern": "新版",
+    "shared": "切換後會保留帳號、設定和資料。",
+    "hint": "隨時可在「設定 → 外觀」切換介面配置。",
+    "choose": "選擇介面配置",
+    "classicSummary": "儀表板，常用操作直接顯示在卡片上",
+    "modernSummary": "工作區與帳號庫，可自訂快捷操作"
+  },
   "workspaceUi": {
     "frequent": "常用",
     "recent": "最近使用",
@@ -552,6 +562,22 @@
     "remainingQuota": "剩餘額度",
     "secondUnit": "秒",
     "diagnosticOriginal": "錯誤原文",
+    "quickActions": {
+      "customize": "自訂快捷操作",
+      "pin": "釘選到前方",
+      "unpin": "取消釘選",
+      "reorder": "拖曳調整順序",
+      "auto": "允許自動顯示",
+      "hide": "移至更多",
+      "fill": "自動填滿空位",
+      "provider": "切換供應商",
+      "path": "啟動路徑",
+      "failed": "儲存失敗，請重試",
+      "pinned": "已釘選",
+      "automatic": "有空間時顯示",
+      "more": "僅在更多中",
+      "shortOnSpace": "空間不足，已移至更多"
+    },
     "moreActions": "更多操作",
     "activeFilters": "篩選 · {{count}}",
     "commonSettings": "常用設定",
@@ -1083,7 +1109,7 @@
         "manualCallbackLabel": "手動輸入回呼網址",
         "manualCallbackPlaceholder": "貼上完整回呼網址，例如：http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "微信開發者工具授權登入",
-        "devtoolsDesc": "使用 WeChat 掃描 QR 碼並確認登入，即可新增對應的 CodeBuddy CN 帳號。"
+        "devtoolsDesc": "使用 WeChat 掃描 QR 碼並確認登入，即可新增對應的 WorkBuddy Code CN 帳號。"
       },
       "refreshAll": "全部刷新",
       "accountListFailed": "讀取帳號清單失敗",
@@ -1378,6 +1404,7 @@
       "settings": "設定"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE",
     "accounts": "帳號管理",
@@ -1403,7 +1430,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN​",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "zed": "Zed 平台",
     "expandSidebar": "展開側邊欄",
@@ -1481,7 +1508,7 @@
     "editChildPlatform": "編輯子平台",
     "setAsDefaultInGroup": "設為群組內預設平台",
     "removeFromGroup": "移出群組",
-    "sidebarSelectedUnlimited": "已選 ({count})",
+    "sidebarSelectedUnlimited": "已選 ({{count}})",
     "tipWithGroupsUnlimited": "手動排序已選擇的平台和分組",
     "enabledToggle": "啟用",
     "groupEnabledHint": "啟用或停用此群組所有平台",
@@ -2154,14 +2181,14 @@
       "currentAccountRefreshRequiresAutoRefresh": "請先啟用「配額自動刷新」，才能設定目前帳號刷新。",
       "currentAccountRefreshManagedByQuotaCapsule": "配額膠囊即時更新中。同步停止後恢復背景重新整理。",
       "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "目前正透過「配額膠囊」即時更新。僅當需要在未連線時進行背景輪詢備援時，才需要啟用「配額自動刷新」。",
-      "codebuddyCnAppPath": "CodeBuddy CN 應用程式路徑",
+      "codebuddyCnAppPath": "WorkBuddy Code CN 應用程式路徑",
       "codebuddyCnAppPathDesc": "留白則使用預設路徑",
       "codebuddyCnAppPathPlaceholder": "預設路徑",
-      "codebuddyCnAutoRefresh": "CodeBuddy CN 自動刷新配額",
+      "codebuddyCnAutoRefresh": "WorkBuddy Code CN 自動刷新配額",
       "codebuddyCnAutoRefreshDesc": "背景自動更新頻率",
       "codebuddyCnPathReset": "重設為預設",
       "codebuddyCnPathSelect": "選擇",
-      "codebuddyCnSettingsTitle": "CodeBuddy CN 設定",
+      "codebuddyCnSettingsTitle": "WorkBuddy Code CN 設定",
       "zcodeAppPath": "ZCode 啟動路徑",
       "zcodeAppPathDesc": "留空則使用預設路徑",
       "qoderAppPath": "Qoder 應用程式路徑",
@@ -3957,6 +3984,8 @@
         "waitSeconds": "等待每個工作階段就緒的最長時間（秒）",
         "quotaRecovery": "原帳號額度恢復後接續執行",
         "quotaRecoveryHint": "Cockpit 重新整理額度時，會記錄這個工作階段正在執行的輪次。若該輪因額度用盡而失敗，當原帳號可在原工作區再次執行時，Cockpit 會傳送一次接續提示。僅適用於由 Cockpit 啟動的桌面工作階段。",
+        "quotaSwitch": "也允許自動切換帳號後接續執行",
+        "quotaSwitchHint": "需開啟自動切換帳號與額度重新整理。指定工作階段與上下文可能傳送至切換範圍內的其他帳號或工作區。手動切換不會觸發此選項。",
         "allRunning": "停止前所有正在執行的工作階段",
         "allRunningHint": "僅適用於桌面執行個體。先等待 Codex 自行復原，再對仍因本次停止而中斷的工作階段各傳送一次下方提示詞。",
         "title": "接續工作階段",
@@ -5100,7 +5129,7 @@
       "quotaSkipped": "已略過",
       "quotaExhausted": "額度已用盡，已略過",
       "scheduleQuotaResetHint": "任務依帳號最近記錄的配額重置時間觸發。Codex 自動更新間隔維持原設定。",
-      "scheduleQuotaResetSummary": "配額重置後觸發",
+      "scheduleQuotaResetSummary": "配額重置後觸發（{{window}}）",
       "quotaResetWindowLabel": "重置視窗觸發條件",
       "quotaResetWindowHint": "primary_window 一般指 5 小時配額；免費用戶下 primary_window 可能對應週配額，不同訂閱可能不同。",
       "quotaResetDelayLabel": "重設後延遲",
@@ -5966,6 +5995,8 @@
       "accessTokenOnlyUsableDetail": "訂閱資訊介面受限，但配額與 Codex 使用正常"
     },
     "switchProgress": {
+      "desktopMismatch": "Codex 桌面版登入不一致",
+      "desktopMismatchHint": "設定已儲存，但兩次檢查都發現 Codex 桌面版使用其他帳號或工作區。請在用戶端確認登入資訊後再繼續工作。",
       "completed": "切換完成",
       "needsAttention": "需要處理",
       "steps": {
@@ -7629,6 +7660,7 @@
       "firstResponseHint": "新的 Responses 串流請求在閘道處理完請求本文後開始計首響，直至首個有效上游事件，略過保活與限額通知。",
       "unavailable": "此請求暫無診斷詳情，可稍後重新整理。舊請求不會補記。",
       "attempts": "嘗試軌跡",
+      "accountQueueTimeout": "本機帳號並行數已達上限，排隊逾時。本次請求未傳送至上游。",
       "noAttempts": "未記錄嘗試軌跡。",
       "detailTruncated": "診斷超出容量限制，部分記錄已省略。",
       "payloads": "請求快照",
@@ -8161,7 +8193,7 @@
       "appPath": "Trae 路徑"
     },
     "codebuddyCn": {
-      "appPath": "CodeBuddy CN 路徑"
+      "appPath": "WorkBuddy Code CN 路徑"
     },
     "workbuddy": {
       "title": "WorkBuddy 設定",
@@ -9086,7 +9118,7 @@
       "cliCheckFailed": "無法偵測 CodeBuddy CLI。",
       "accountMissing": "找不到已儲存的帳號。",
       "accountUnreadable": "無法讀取已儲存的帳號。",
-      "credentialMissing": "此帳號沒有存取權杖，請在 CodeBuddy 或 CodeBuddy CN 重新授權。",
+      "credentialMissing": "此帳號沒有存取權杖，請在 CodeBuddy 或 WorkBuddy Code CN 重新授權。",
       "workingDirInvalid": "請選擇現有的工作目錄。",
       "nameRequired": "請輸入執行個體名稱。",
       "instanceMissing": "找不到此執行個體。",
@@ -9104,25 +9136,25 @@
     "followDisabled": "終端跟隨未開啟"
   },
   "codebuddyCn": {
-    "title": "CodeBuddy CN 帳號管理",
-    "noAccounts": "暫無 CodeBuddy CN 帳號",
-    "addAccount": "新增 CodeBuddy CN 帳號",
-    "search": "搜尋 CodeBuddy CN 帳號...",
-    "oauthDesc": "點擊下方按鈕將在瀏覽器中開啟 CodeBuddy CN 授權頁面。",
-    "tokenDesc": "貼上 CodeBuddy CN 的 access token：",
+    "title": "WorkBuddy Code CN 帳號管理",
+    "noAccounts": "暫無 WorkBuddy Code CN 帳號",
+    "addAccount": "新增 WorkBuddy Code CN 帳號",
+    "search": "搜尋 WorkBuddy Code CN 帳號...",
+    "oauthDesc": "點擊下方按鈕將在瀏覽器中開啟 WorkBuddy Code CN 授權頁面。",
+    "tokenDesc": "貼上 WorkBuddy Code CN 的 access token：",
     "flowNotice": {
-      "title": "CodeBuddy CN 帳號管理說明（點擊展開/收起）",
-      "desc": "切換帳號需讀取 CodeBuddy CN 本地認證儲存並呼叫系統憑證服務進行解密與重新加密，資料僅在本地處理。",
-      "permission": "權限範圍：讀取 CodeBuddy CN 認證資料庫（state.vscdb），呼叫系統憑證能力（macOS Keychain / Windows DPAPI / Linux Secret Service）進行解密與回寫。",
+      "title": "WorkBuddy Code CN 帳號管理說明（點擊展開/收起）",
+      "desc": "切換帳號需讀取 WorkBuddy Code CN 本地認證儲存並呼叫系統憑證服務進行解密與重新加密，資料僅在本地處理。",
+      "permission": "權限範圍：讀取 WorkBuddy Code CN 認證資料庫（state.vscdb），呼叫系統憑證能力（macOS Keychain / Windows DPAPI / Linux Secret Service）進行解密與回寫。",
       "network": "登入、更新授權及查詢額度時，會將必要的帳號權杖傳送至 copilot.tencent.com 或 codebuddy.cn。掃碼登入也會連線至微信服務。登入檔案和系統金鑰保留在本機。"
     },
     "import": {
-      "localDesc": "支援從本機 CodeBuddy CN 用戶端或 JSON 檔案匯入帳號資料。",
-      "localClient": "從本機 CodeBuddy CN 匯入"
+      "localDesc": "支援從本機 WorkBuddy Code CN 用戶端或 JSON 檔案匯入帳號資料。",
+      "localClient": "從本機 WorkBuddy Code CN 匯入"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "CodeBuddy CN 多執行個體僅在 macOS、Windows 和 Linux 上支援。"
+        "descPlatform": "WorkBuddy Code CN 多執行個體僅在 macOS、Windows 和 Linux 上支援。"
       }
     },
     "syncFailed": "同步失敗：{{error}}",

@@ -10,6 +10,43 @@
 
 ## [Unreleased]
 
+### 优化
+
+- Codex 默认桌面可在额度恢复并自动切号后续跑指定会话。此选项默认关闭，开启后会话上下文可能发送到另一个账号或工作区。续跑沿用客户端返回的模型和推理强度。 [#4066](https://github.com/jlcodes99/cockpit-tools/pull/4066) [#4048](https://github.com/jlcodes99/cockpit-tools/issues/4048) [#4095](https://github.com/jlcodes99/cockpit-tools/issues/4095)
+- 切号后，若默认 Codex 桌面连续两次报告的账号或工作区与本地绑定不符，应用会提示核对登录状态。 [#4112](https://github.com/jlcodes99/cockpit-tools/pull/4112) [#4028](https://github.com/jlcodes99/cockpit-tools/issues/4028)
+- CodeBuddy 国内版更名为 WorkBuddy Code CN，保留已有账号与配置。补齐 WorkBuddy 额度提醒的翻译键。 [#4119](https://github.com/jlcodes99/cockpit-tools/pull/4119) [#4113](https://github.com/jlcodes99/cockpit-tools/pull/4113) [#4096](https://github.com/jlcodes99/cockpit-tools/issues/4096)
+- Codex API 在 Responses 的 metadata 中提供 ACP 上下文占用和可用的窗口大小。即使缺少单次推理用量，客户端也能读取占用，不计入账单。 [#4117](https://github.com/jlcodes99/cockpit-tools/pull/4117) [#4105](https://github.com/jlcodes99/cockpit-tools/issues/4105)
+- 上游完成推理却没有返回可见答复或工具调用时，Codex API 在错误详情中保留上游完成状态和可用的用量计数，避免自动重放已消耗额度的请求。 [#4118](https://github.com/jlcodes99/cockpit-tools/pull/4118) [#4108](https://github.com/jlcodes99/cockpit-tools/issues/4108)
+
+### 修复
+
+- Antigravity 会话用量结合生成记录识别 Carbon、Neon 和编排模型，修正模型归类及参考费用。旧缓存会在后台扫描时更新。 [#4120](https://github.com/jlcodes99/cockpit-tools/issues/4120)
+- Antigravity 和 WorkBuddy 的 ACP 协议超限错误改为显示触发项、实际值和上限，避免将 Gemini 请求误报为 WorkBuddy 限制。 [#4123](https://github.com/jlcodes99/cockpit-tools/issues/4123)
+- Windows 使用托管代理启动 Codex 桌面端时，内置 Node 服务可通过本地 HTTP CONNECT 建立工作区连接。 [#4103](https://github.com/jlcodes99/cockpit-tools/pull/4103) [#4102](https://github.com/jlcodes99/cockpit-tools/issues/4102)
+- Codex 持续模式的 WebSocket 上下文预加载可识别 `reasoning.effort=disabled` 配置回显，避免无输出时误报 502。 [#4104](https://github.com/jlcodes99/cockpit-tools/pull/4104) [#4040](https://github.com/jlcodes99/cockpit-tools/issues/4040)
+- Codex、Claude Code 和 Claude Desktop 区分火山 Agent Plan 与 Coding Plan 的接口地址。新增 Codex Agent Plan 默认使用 Responses，已保存的地址和手动指定的协议保持不变。 [#4115](https://github.com/jlcodes99/cockpit-tools/pull/4115) [#4101](https://github.com/jlcodes99/cockpit-tools/issues/4101)
+- Antigravity 从 CPA 导入时保留授权类型和项目 ID 线索。隔离终端、额度查询与唤醒按账号选择登录模式。 [#4116](https://github.com/jlcodes99/cockpit-tools/pull/4116) [#4107](https://github.com/jlcodes99/cockpit-tools/issues/4107)
+- Linux 改进 Antigravity 桌面端的安装目录、软链接和 AppImage 版本及主进程识别。 [#4075](https://github.com/jlcodes99/cockpit-tools/pull/4075)
+- 修复从本机导入 WorkBuddy Code CN 登录状态时，令牌中的加号导致内容截断的问题。 [#4111](https://github.com/jlcodes99/cockpit-tools/pull/4111)
+- Trae 自动签到失败后按账号重试，不再拖延其他到期账号。WorkBuddy、WorkBuddy AI 和 MiniMax Code 已打开的签到窗口会同步后台确认结果。 [#4114](https://github.com/jlcodes99/cockpit-tools/pull/4114) [#4106](https://github.com/jlcodes99/cockpit-tools/pull/4106) [#4030](https://github.com/jlcodes99/cockpit-tools/issues/4030)
+
+## [1.7.1] - 2026-12-27
+
+### 新增
+
+- 升级后首次打开应用，可在弹框中选择经典版或新版。经典版恢复仪表盘、原有侧栏和账号卡片上的平铺按钮。从 v1.7 之前的版本升级时预选经典版，v1.7.0 用户和新安装默认使用新版。两套布局共用账号、设置和 Antigravity 会话用量。以后可在「设置 → 外观 → 界面布局」切换，应用会记住选择。
+- 在「更多」中可固定、收起或拖动排序快捷操作，按平台和使用场景分别保存。支持启动预览、账号卡片和列表、模型供应商、API 服务、应用多开、会话管理、唤醒任务、代理资源及自定义皮肤。关闭自动填充后，只显示主操作和固定的快捷按钮。
+
+### 优化
+
+- 新版浅色主题降低了侧栏、卡片和进度条的视觉对比。Codex 卡片突出剩余额度，减轻重置时间和辅助操作的字重。
+- Codex 账号总览的卡片视图将 API 服务放回第一张卡片。新版可直接在卡片上添加账号、查看账号池成员，从「更多」进入「管理」。搜索无结果时可直接清除筛选。
+- 支持快速切换供应商的 Codex API Key 账号，可从启动预览、账号卡片和列表直接打开「切换供应商」。空间不足时，快捷按钮会移入「更多」，窗口变宽后按原顺序恢复。
+
+### 修复
+
+- 修复 Codex 5 小时额度提前重置后可能漏唤醒的问题。普通唤醒和错峰唤醒会遵守已设置的延迟，同一次重置只触发一轮。错峰唤醒仍由首个账号触发。
+
 ## [1.7.0] - 2026-12-27
 
 ### 新增

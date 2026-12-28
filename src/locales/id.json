@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "Tata letak",
+    "classic": "Klasik",
+    "modern": "Baru",
+    "shared": "Akun, pengaturan, dan data tetap tersimpan.",
+    "hint": "Ubah tata letak kapan saja di Pengaturan → Tampilan.",
+    "choose": "Pilih tata letak",
+    "classicSummary": "Dasbor dengan tindakan langsung di kartu",
+    "modernSummary": "Ruang kerja dan pintasan yang bisa diatur"
+  },
   "workspaceUi": {
     "frequent": "Sering digunakan",
     "recent": "Terakhir digunakan",
@@ -552,6 +562,22 @@
     "remainingQuota": "Sisa kuota",
     "secondUnit": "dtk",
     "diagnosticOriginal": "Pesan kesalahan asli",
+    "quickActions": {
+      "customize": "Atur pintasan",
+      "pin": "Sematkan di depan",
+      "unpin": "Lepas sematan",
+      "reorder": "Seret untuk mengurutkan",
+      "auto": "Tampilkan jika muat",
+      "hide": "Simpan di Lainnya",
+      "fill": "Isi ruang kosong",
+      "provider": "Ganti penyedia",
+      "path": "Lokasi peluncuran",
+      "failed": "Gagal menyimpan. Coba lagi.",
+      "pinned": "Disematkan",
+      "automatic": "Jika ruang cukup",
+      "more": "Hanya di Lainnya",
+      "shortOnSpace": "Di Lainnya sampai tersedia ruang"
+    },
     "moreActions": "Tindakan lainnya",
     "activeFilters": "Filter aktif · {{count}}",
     "commonSettings": "Pengaturan umum",
@@ -1090,7 +1116,7 @@
         "manualCallbackLabel": "URL callback manual",
         "manualCallbackPlaceholder": "Tempel URL callback lengkap, contoh: http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "Masuk dengan alat pengembang WeChat",
-        "devtoolsDesc": "Pindai kode QR dengan WeChat dan konfirmasi proses masuk untuk menambahkan akun CodeBuddy CN."
+        "devtoolsDesc": "Pindai kode QR dengan WeChat dan konfirmasi proses masuk untuk menambahkan akun WorkBuddy Code CN."
       },
       "refreshAll": "Segarkan Semua",
       "accountListFailed": "Daftar akun tidak dapat dimuat",
@@ -1426,6 +1452,7 @@
       "settings": "Setelan"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
     "accounts": "Akun",
@@ -1457,7 +1484,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN​",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN​",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "switchClassicLayoutEntry": "Beralih ke tata letak klasik",
     "switchClassicLayoutTitle": "Beralih ke tata letak bilah sisi klasik",
@@ -2202,14 +2229,14 @@
       "currentAccountRefreshRequiresAutoRefresh": "Aktifkan terlebih dahulu \"Penyegaran Kuota Otomatis\" untuk mengatur penyegaran akun saat ini.",
       "currentAccountRefreshManagedByQuotaCapsule": "Indikator kuota memperbarui secara langsung. Penyegaran latar belakang dilanjutkan saat sinkronisasi berhenti.",
       "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "Pembaruan langsung aktif melalui indikator kuota. Aktifkan \"Penyegaran Kuota Otomatis\" hanya jika Anda menginginkan polling cadangan di latar belakang saat terputus.",
-      "codebuddyCnAppPath": "Path Aplikasi CodeBuddy CN",
+      "codebuddyCnAppPath": "Path Aplikasi WorkBuddy Code CN",
       "codebuddyCnAppPathDesc": "Kosongkan untuk menggunakan path default",
       "codebuddyCnAppPathPlaceholder": "Path default",
-      "codebuddyCnAutoRefresh": "Auto Refresh Kuota CodeBuddy CN",
+      "codebuddyCnAutoRefresh": "Auto Refresh Kuota WorkBuddy Code CN",
       "codebuddyCnAutoRefreshDesc": "Frekuensi auto-refresh di latar belakang",
       "codebuddyCnPathReset": "Reset ke Default",
       "codebuddyCnPathSelect": "Pilih",
-      "codebuddyCnSettingsTitle": "Pengaturan CodeBuddy CN",
+      "codebuddyCnSettingsTitle": "Pengaturan WorkBuddy Code CN",
       "zcodeAppPath": "Jalur peluncuran ZCode",
       "zcodeAppPathDesc": "Kosongkan untuk memakai jalur bawaan",
       "qoderAppPath": "Path Aplikasi Qoder",
@@ -4005,6 +4032,8 @@
         "waitSeconds": "Waktu tunggu maksimum hingga setiap sesi siap (detik)",
         "quotaRecovery": "Lanjutkan saat kuota akun ini tersedia kembali",
         "quotaRecoveryHint": "Saat menyegarkan kuota, Cockpit melacak giliran yang sedang berjalan dalam sesi ini. Jika giliran tersebut gagal karena kuota habis, Cockpit mengirim perintah untuk melanjutkan satu kali saat akun yang sama dapat digunakan kembali di ruang kerja yang sama. Sesi desktop harus dimulai melalui Cockpit.",
+        "quotaSwitch": "Lanjutkan juga setelah pergantian akun otomatis",
+        "quotaSwitchHint": "Memerlukan pergantian otomatis dan pembaruan kuota. Percakapan yang dipilih dan konteksnya dapat dikirim ke akun atau ruang kerja lain dalam cakupan pergantian. Pergantian manual tidak memicu opsi ini.",
         "allRunning": "Semua sesi yang berjalan sebelum dihentikan",
         "allRunningHint": "Khusus instans desktop. Setelah menunggu Codex melanjutkan tugas secara otomatis, kirim perintah di bawah sekali ke setiap sesi yang masih terputus akibat penghentian ini.",
         "title": "Lanjutkan sesi",
@@ -6014,6 +6043,8 @@
       "accessTokenOnlyUsableDetail": "Endpoint langganan dibatasi, tetapi kuota dan penggunaan Codex berjalan normal"
     },
     "switchProgress": {
+      "desktopMismatch": "Login Codex desktop tidak cocok",
+      "desktopMismatchHint": "Pengaturan disimpan, tetapi dua pemeriksaan mendeteksi akun atau ruang kerja lain di Codex desktop. Periksa login di aplikasi sebelum melanjutkan.",
       "completed": "Pengalihan selesai",
       "needsAttention": "Perlu tindakan",
       "steps": {
@@ -7677,6 +7708,7 @@
       "firstResponseHint": "Untuk permintaan streaming Responses baru, pengukuran dimulai setelah gateway memproses isi permintaan dan berakhir pada peristiwa respons pertama dari server hulu. Sinyal penjaga koneksi dan pemberitahuan batas laju dilewati.",
       "unavailable": "Belum ada diagnostik. Segarkan nanti. Permintaan lama tidak dilengkapi.",
       "attempts": "Percobaan",
+      "accountQueueTimeout": "Waktu tunggu antrean konkurensi akun lokal habis. Permintaan tidak dikirim ke penyedia.",
       "noAttempts": "Riwayat percobaan tidak direkam.",
       "detailTruncated": "Sebagian diagnostik dihilangkan karena batas ukuran.",
       "payloads": "Snapshot permintaan",
@@ -8342,7 +8374,7 @@
       "appPath": "Trae Path​"
     },
     "codebuddyCn": {
-      "appPath": "CodeBuddy CN Path​"
+      "appPath": "WorkBuddy Code CN Path​"
     },
     "workbuddy": {
       "title": "WorkBuddy Settings​",
@@ -9274,7 +9306,7 @@
       "cliCheckFailed": "Tidak dapat memeriksa ketersediaan CodeBuddy CLI.",
       "accountMissing": "Akun tersimpan tidak ditemukan.",
       "accountUnreadable": "Akun tersimpan tidak dapat dibaca.",
-      "credentialMissing": "Akun ini tidak memiliki token akses. Otorisasi ulang di CodeBuddy atau CodeBuddy CN.",
+      "credentialMissing": "Akun ini tidak memiliki token akses. Otorisasi ulang di CodeBuddy atau WorkBuddy Code CN.",
       "workingDirInvalid": "Pilih folder kerja yang sudah ada.",
       "nameRequired": "Masukkan nama instans.",
       "instanceMissing": "Instans tidak ditemukan.",
@@ -9286,25 +9318,25 @@
     }
   },
   "codebuddyCn": {
-    "title": "Akun CodeBuddy CN",
-    "noAccounts": "Tidak ada akun CodeBuddy CN",
-    "addAccount": "Tambah Akun CodeBuddy CN",
-    "search": "Cari akun CodeBuddy CN...",
-    "oauthDesc": "Klik tombol di bawah ini untuk membuka halaman otorisasi CodeBuddy CN di peramban Anda.",
-    "tokenDesc": "Tempel token akses CodeBuddy CN Anda:",
+    "title": "Akun WorkBuddy Code CN",
+    "noAccounts": "Tidak ada akun WorkBuddy Code CN",
+    "addAccount": "Tambah Akun WorkBuddy Code CN",
+    "search": "Cari akun WorkBuddy Code CN...",
+    "oauthDesc": "Klik tombol di bawah ini untuk membuka halaman otorisasi WorkBuddy Code CN di peramban Anda.",
+    "tokenDesc": "Tempel token akses WorkBuddy Code CN Anda:",
     "flowNotice": {
-      "title": "Info Akun CodeBuddy CN (klik untuk perluas/ciutkan)",
-      "desc": "Penggantian akun memerlukan pembacaan penyimpanan auth lokal CodeBuddy CN dan pemanggilan layanan kredensial sistem untuk dekripsi/enkripsi ulang. Data diproses secara lokal saja.",
-      "permission": "Cakupan izin: baca database auth CodeBuddy CN (state.vscdb), panggil kemampuan kredensial sistem (macOS Keychain / Windows DPAPI / Linux Secret Service) untuk dekripsi/tulis-balik.",
+      "title": "Info Akun WorkBuddy Code CN (klik untuk perluas/ciutkan)",
+      "desc": "Penggantian akun memerlukan pembacaan penyimpanan auth lokal WorkBuddy Code CN dan pemanggilan layanan kredensial sistem untuk dekripsi/enkripsi ulang. Data diproses secara lokal saja.",
+      "permission": "Cakupan izin: baca database auth WorkBuddy Code CN (state.vscdb), panggil kemampuan kredensial sistem (macOS Keychain / Windows DPAPI / Linux Secret Service) untuk dekripsi/tulis-balik.",
       "network": "Saat masuk, memperbarui sesi, atau memeriksa kuota, token akun yang diperlukan dikirim ke copilot.tencent.com atau codebuddy.cn. Masuk dengan kode QR juga menggunakan WeChat. Berkas masuk dan kunci sistem tetap di perangkat ini."
     },
     "import": {
-      "localDesc": "Impor data akun dari klien CodeBuddy CN lokal atau berkas JSON.",
-      "localClient": "Impor dari CodeBuddy CN lokal"
+      "localDesc": "Impor data akun dari klien WorkBuddy Code CN lokal atau berkas JSON.",
+      "localClient": "Impor dari WorkBuddy Code CN lokal"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "Multi-instansi CodeBuddy CN didukung hanya di macOS, Windows, dan Linux."
+        "descPlatform": "Multi-instansi WorkBuddy Code CN didukung hanya di macOS, Windows, dan Linux."
       }
     },
     "syncFailed": "Sinkronisasi gagal: {{error}}",
@@ -11619,7 +11651,7 @@
       "rpcConnected": "RPC Aktif",
       "noPlatformsAvailable": "Tidak ada platform atau akun tertaut yang cocok",
       "sharedCodebuddySlot": "Slot CodeBuddy Bersama",
-      "sharedCodebuddySlotDesc": "Orca berbagi satu slot codebuddy untuk CodeBuddy dan CodeBuddy CN; mengaktifkan salah satunya mengganti akun aktif.",
+      "sharedCodebuddySlotDesc": "Orca berbagi satu slot codebuddy untuk CodeBuddy dan WorkBuddy Code CN; mengaktifkan salah satunya mengganti akun aktif.",
       "activeTag": "Aktif",
       "useInOrca": "Pakai di Orca",
       "removeConfirmDesc": "Hapus {{name}} dari daftar Orca? Akun asli di Cockpit tidak akan dihapus."

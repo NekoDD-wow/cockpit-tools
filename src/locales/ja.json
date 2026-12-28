@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "画面レイアウト",
+    "classic": "従来版",
+    "modern": "新版",
+    "shared": "アカウント、設定、データはそのまま引き継がれます。",
+    "hint": "「設定 → 外観」でいつでもレイアウトを切り替えられます。",
+    "choose": "画面レイアウトを選択",
+    "classicSummary": "ダッシュボードとカード上の操作ボタン",
+    "modernSummary": "ワークスペースとカスタマイズ可能なクイック操作"
+  },
   "workspaceUi": {
     "frequent": "よく使う項目",
     "recent": "最近使った項目",
@@ -552,6 +562,22 @@
     "remainingQuota": "残りの利用枠",
     "secondUnit": "秒",
     "diagnosticOriginal": "エラー原文",
+    "quickActions": {
+      "customize": "クイック操作の編集",
+      "pin": "先頭に固定",
+      "unpin": "固定を解除",
+      "reorder": "ドラッグして並べ替え",
+      "auto": "空きがあれば表示",
+      "hide": "「その他」に移動",
+      "fill": "空きスペースに自動表示",
+      "provider": "プロバイダー切替",
+      "path": "起動パス",
+      "failed": "保存できませんでした。もう一度お試しください。",
+      "pinned": "固定済み",
+      "automatic": "空きがあれば表示",
+      "more": "「その他」のみ",
+      "shortOnSpace": "空きができるまで「その他」に表示"
+    },
     "moreActions": "その他の操作",
     "activeFilters": "絞り込み · {{count}}",
     "commonSettings": "よく使う設定",
@@ -1083,7 +1109,7 @@
         "manualCallbackLabel": "手動でコールバックURLを入力",
         "manualCallbackPlaceholder": "完全なコールバックURLを貼り付けてください。例: http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "WeChat 開発者ツールでログイン",
-        "devtoolsDesc": "WeChat で QR コードを読み取り、ログインを確認すると CodeBuddy CN アカウントが追加されます。"
+        "devtoolsDesc": "WeChat で QR コードを読み取り、ログインを確認すると WorkBuddy Code CN アカウントが追加されます。"
       },
       "refreshAll": "すべて更新",
       "accountListFailed": "アカウント一覧を読み込めませんでした",
@@ -1378,6 +1404,7 @@
       "settings": "設定"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
     "accounts": "アカウント管理",
@@ -1403,7 +1430,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN​",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN​",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "zed": "Zed プラットフォーム",
     "expandSidebar": "サイドバーを展開",
@@ -1481,7 +1508,7 @@
     "editChildPlatform": "子プラットフォームを編集",
     "setAsDefaultInGroup": "このグループのデフォルトプラットフォームに設定",
     "removeFromGroup": "グループから削除",
-    "sidebarSelectedUnlimited": "選択済み ({count})",
+    "sidebarSelectedUnlimited": "選択済み ({{count}})",
     "tipWithGroupsUnlimited": "選択したプラットフォームとグループを手動で並べ替える",
     "enabledToggle": "有効",
     "groupEnabledHint": "グループ内の全プラットフォームを一括で有効・無効にします",
@@ -2154,14 +2181,14 @@
       "currentAccountRefreshRequiresAutoRefresh": "現在のアカウントの更新を設定するには、先に「クォータ自動更新」を有効にしてください。",
       "currentAccountRefreshManagedByQuotaCapsule": "クォータ表示でリアルタイム更新中です。同期が停止すると、バックグラウンド更新が再開します。",
       "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "クォータ表示によるリアルタイム更新が有効です。未接続時のバックグラウンド補助更新が必要な場合のみ「クォータ自動更新」を有効にしてください。",
-      "codebuddyCnAppPath": "CodeBuddy CN 起動パス",
+      "codebuddyCnAppPath": "WorkBuddy Code CN 起動パス",
       "codebuddyCnAppPathDesc": "空欄の場合はデフォルトパスを使用",
       "codebuddyCnAppPathPlaceholder": "デフォルトパス",
-      "codebuddyCnAutoRefresh": "CodeBuddy CN 自動配額更新",
+      "codebuddyCnAutoRefresh": "WorkBuddy Code CN 自動配額更新",
       "codebuddyCnAutoRefreshDesc": "バックグラウンド自動更新頻度",
       "codebuddyCnPathReset": "デフォルトにリセット",
       "codebuddyCnPathSelect": "選択",
-      "codebuddyCnSettingsTitle": "CodeBuddy CN 設定",
+      "codebuddyCnSettingsTitle": "WorkBuddy Code CN 設定",
       "zcodeAppPath": "ZCode 起動パス",
       "zcodeAppPathDesc": "空欄の場合は既定のパスを使用します",
       "qoderAppPath": "Qoder 起動パス",
@@ -3957,6 +3984,8 @@
         "waitSeconds": "各セッションの準備が整うまでの最大待機時間（秒）",
         "quotaRecovery": "このアカウントのクォータが回復したら再開する",
         "quotaRecoveryHint": "クォータの更新時に、Cockpit はこのセッションで実行中のターンを記録します。そのターンがクォータ切れで失敗した場合、同じアカウントとワークスペースで再び実行できるようになると、再開プロンプトを 1 回だけ送信します。Cockpit から起動したデスクトップセッションが必要です。",
+        "quotaSwitch": "自動アカウント切り替え後も再開",
+        "quotaSwitchHint": "自動切り替えと使用枠の更新が必要です。指定した会話とその内容が切り替え対象の別のアカウントやワークスペースに送信される場合があります。手動切り替えでは作動しません。",
         "allRunning": "停止前に実行中だったすべてのセッション",
         "allRunningHint": "デスクトップ専用です。Codex の自動再開を待ち、今回の停止で中断したままのセッションにのみ、以下のプロンプトを 1 回ずつ送信します。",
         "title": "セッションの再開",
@@ -4968,7 +4997,7 @@
       "quotaSkipped": "スキップ",
       "quotaExhausted": "利用枠を使い切ったためスキップしました",
       "scheduleQuotaResetHint": "アカウントに最後に記録されたクォータのリセット時刻に基づいてタスクを実行します。Codex の自動更新間隔は現在の設定のままです。",
-      "scheduleQuotaResetSummary": "クォータリセット後に実行",
+      "scheduleQuotaResetSummary": "クォータリセット後に実行（{{window}}）",
       "quotaResetWindowLabel": "リセットウィンドウのトリガー条件",
       "quotaResetWindowHint": "primary_window は通常 5時間枠の配額を指します。無料ユーザーでは primary_window が週次配額を指す場合があり、サブスクリプションによって異なることがあります。",
       "quotaResetDelayLabel": "リセット後の待機",
@@ -5966,6 +5995,8 @@
       "accessTokenOnlyUsableDetail": "サブスクリプション情報の取得は制限されていますが、クォータと Codex の利用は正常です"
     },
     "switchProgress": {
+      "desktopMismatch": "Codex デスクトップのログイン情報が一致しません",
+      "desktopMismatchHint": "設定は保存されましたが、2 回の確認で Codex デスクトップが別のアカウントまたはワークスペースを使用していました。続行する前にアプリでログイン情報を確認してください。",
       "completed": "切替完了",
       "needsAttention": "対応が必要",
       "steps": {
@@ -7629,6 +7660,7 @@
       "firstResponseHint": "新しい Responses ストリーミング要求では、ゲートウェイが要求本文を処理し終えてから、上流の最初の応答イベントまでを計測します。キープアライブとレート制限の通知は除外します。",
       "unavailable": "診断情報はまだありません。後で更新してください。過去の要求は補完されません。",
       "attempts": "試行履歴",
+      "accountQueueTimeout": "アカウントの同時実行数が上限に達し、ローカルでの待機がタイムアウトしました。リクエストは上流に送信されていません。",
       "noAttempts": "試行履歴は記録されていません。",
       "detailTruncated": "容量上限により、一部の診断記録は省略されました。",
       "payloads": "要求スナップショット",
@@ -8161,7 +8193,7 @@
       "appPath": "Trae パス"
     },
     "codebuddyCn": {
-      "appPath": "CodeBuddy CN パス"
+      "appPath": "WorkBuddy Code CN パス"
     },
     "workbuddy": {
       "title": "WorkBuddy 設定",
@@ -9092,7 +9124,7 @@
       "cliCheckFailed": "CodeBuddy CLI の有無を確認できませんでした。",
       "accountMissing": "保存済みのアカウントが見つかりません。",
       "accountUnreadable": "保存済みのアカウントを読み込めません。",
-      "credentialMissing": "アクセストークンがありません。CodeBuddy または CodeBuddy CN で再認証してください。",
+      "credentialMissing": "アクセストークンがありません。CodeBuddy または WorkBuddy Code CN で再認証してください。",
       "workingDirInvalid": "既存の作業ディレクトリを選択してください。",
       "nameRequired": "インスタンス名を入力してください。",
       "instanceMissing": "インスタンスが見つかりません。",
@@ -9104,25 +9136,25 @@
     }
   },
   "codebuddyCn": {
-    "title": "CodeBuddy CNアカウント管理",
-    "noAccounts": "CodeBuddy CN アカウントがありません",
-    "addAccount": "CodeBuddy CN アカウントを追加",
-    "search": "CodeBuddy CN アカウントを検索...",
-    "oauthDesc": "下のボタンをクリックすると、ブラウザで CodeBuddy CN の認証ページを開きます。",
-    "tokenDesc": "CodeBuddy CN の access token を貼り付けてください：",
+    "title": "WorkBuddy Code CNアカウント管理",
+    "noAccounts": "WorkBuddy Code CN アカウントがありません",
+    "addAccount": "WorkBuddy Code CN アカウントを追加",
+    "search": "WorkBuddy Code CN アカウントを検索...",
+    "oauthDesc": "下のボタンをクリックすると、ブラウザで WorkBuddy Code CN の認証ページを開きます。",
+    "tokenDesc": "WorkBuddy Code CN の access token を貼り付けてください：",
     "flowNotice": {
-      "title": "CodeBuddy CN アカウント管理ガイド（クリックで展開/折りたたみ）",
-      "desc": "アカウント切り替えには、CodeBuddy CN のローカル認証ストレージを読み取り、システム資格情報サービスで復号・再暗号化する必要があります。データはローカルでのみ処理されます。",
-      "permission": "権限範囲：CodeBuddy CN 認証データベース（state.vscdb）を読み取り、システム資格情報機能（macOS Keychain / Windows DPAPI / Linux Secret Service）を呼び出して復号・書き戻しを行います。",
+      "title": "WorkBuddy Code CN アカウント管理ガイド（クリックで展開/折りたたみ）",
+      "desc": "アカウント切り替えには、WorkBuddy Code CN のローカル認証ストレージを読み取り、システム資格情報サービスで復号・再暗号化する必要があります。データはローカルでのみ処理されます。",
+      "permission": "権限範囲：WorkBuddy Code CN 認証データベース（state.vscdb）を読み取り、システム資格情報機能（macOS Keychain / Windows DPAPI / Linux Secret Service）を呼び出して復号・書き戻しを行います。",
       "network": "ログイン、認証の更新、利用枠の確認時に、必要なアカウントトークンを copilot.tencent.com または codebuddy.cn に送信します。QR コードでのログインでは WeChat にも接続します。ログインファイルとシステムキーは端末内に残ります。"
     },
     "import": {
-      "localDesc": "ローカルの CodeBuddy CN クライアントまたは JSON ファイルからアカウントデータを取り込めます。",
-      "localClient": "ローカルの CodeBuddy CN から取り込む"
+      "localDesc": "ローカルの WorkBuddy Code CN クライアントまたは JSON ファイルからアカウントデータを取り込めます。",
+      "localClient": "ローカルの WorkBuddy Code CN から取り込む"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "CodeBuddy CN のマルチインスタンスは macOS、Windows、Linux のみ対応しています。"
+        "descPlatform": "WorkBuddy Code CN のマルチインスタンスは macOS、Windows、Linux のみ対応しています。"
       }
     },
     "syncFailed": "同期に失敗: {{error}}",

@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "界面布局",
+    "classic": "经典版",
+    "modern": "新版",
+    "shared": "切换后保留账号、设置和数据。",
+    "hint": "可在「设置 → 外观」随时切换界面布局。",
+    "choose": "选择界面布局",
+    "classicSummary": "仪表盘，常用操作在卡片上平铺",
+    "modernSummary": "工作台和账号库，快捷操作可自定义"
+  },
   "workspaceUi": {
     "frequent": "常用",
     "recent": "最近使用",
@@ -552,6 +562,22 @@
     "remainingQuota": "剩余额度",
     "secondUnit": "秒",
     "diagnosticOriginal": "错误原文",
+    "quickActions": {
+      "customize": "自定义快捷操作",
+      "pin": "固定到前面",
+      "unpin": "取消固定",
+      "reorder": "拖动调整顺序",
+      "auto": "允许自动显示",
+      "hide": "收进更多",
+      "fill": "自动填充空位",
+      "provider": "切换供应商",
+      "path": "启动路径",
+      "failed": "保存失败，请重试",
+      "pinned": "已固定",
+      "automatic": "有空位时显示",
+      "more": "仅在更多中",
+      "shortOnSpace": "空间不足，已移至更多"
+    },
     "moreActions": "更多操作",
     "activeFilters": "筛选 · {{count}}",
     "commonSettings": "常用设置",
@@ -1090,7 +1116,7 @@
         "manualCallbackLabel": "手动输入回调地址",
         "manualCallbackPlaceholder": "粘贴完整回调地址，例如：http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "微信开发者工具授权登录",
-        "devtoolsDesc": "使用微信扫描二维码并确认登录，即可添加对应的 CodeBuddy CN 账号。"
+        "devtoolsDesc": "使用微信扫描二维码并确认登录，即可添加对应的 WorkBuddy Code CN 账号。"
       },
       "refreshAll": "刷新全部",
       "accountListFailed": "账号列表读取失败",
@@ -1426,6 +1452,7 @@
       "settings": "设置"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE",
     "accounts": "账号管理",
@@ -1458,7 +1485,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "switchClassicLayoutEntry": "切换到经典布局",
     "switchClassicLayoutTitle": "切换至经典侧边栏布局",
@@ -2417,14 +2444,14 @@
       "ghcpLaunchOnSwitch": "切换 GitHub Copilot 时自动启动 GitHub Copilot App",
       "antigravityDualSwitchNoRestart": "切号时保留窗口",
       "antigravityDualSwitchNoRestartDesc": "共享登录时重载目标客户端的后台服务，独立 IDE 使用扩展切号。更换代理时可能需要重启客户端。",
-      "codebuddyCnAppPath": "CodeBuddy CN 启动路径",
+      "codebuddyCnAppPath": "WorkBuddy Code CN 启动路径",
       "codebuddyCnAppPathDesc": "留空则使用默认路径",
       "codebuddyCnAppPathPlaceholder": "默认路径",
-      "codebuddyCnAutoRefresh": "CodeBuddy CN 自动刷新配额",
+      "codebuddyCnAutoRefresh": "WorkBuddy Code CN 自动刷新配额",
       "codebuddyCnAutoRefreshDesc": "后台自动更新频率",
       "codebuddyCnPathReset": "重置默认",
       "codebuddyCnPathSelect": "选择",
-      "codebuddyCnSettingsTitle": "CodeBuddy CN 设置",
+      "codebuddyCnSettingsTitle": "WorkBuddy Code CN 设置",
       "zcodeAppPath": "ZCode 启动路径",
       "zcodeAppPathDesc": "留空则使用默认路径",
       "t3codeTitle": "T3 Code 设置",
@@ -4211,6 +4238,8 @@
         "waitSeconds": "等待每个会话就绪的最长时间（秒）",
         "quotaRecovery": "原账号额度恢复后续跑",
         "quotaRecoveryHint": "请通过 Cockpit 启动桌面应用。刷新额度时，Cockpit 会记录此会话正在执行的轮次。如果该轮因额度耗尽而失败，原账号和工作区恢复可用后会发送一次下方提示。",
+        "quotaSwitch": "也允许在自动切号后续跑",
+        "quotaSwitchHint": "需要开启自动切号和额度刷新。指定会话及其上下文可能发送至切号范围内的其他账号或工作区。手动切号不会触发此选项。",
         "allRunning": "停止前所有正在执行的会话",
         "allRunningHint": "仅用于桌面实例。先等待 Codex 自行恢复，再向仍因本次停止而中断的会话各发送一次下方提示。",
         "title": "会话续跑",
@@ -4355,6 +4384,8 @@
       "apiTokenUsableDescription": "部分登录凭据需要重新授权。当前 access_token 仍可用于 API 服务。"
     },
     "switchProgress": {
+      "desktopMismatch": "Codex 桌面端登录不一致",
+      "desktopMismatchHint": "配置已保存，但两次检查都发现 Codex 桌面端使用了其他账号或工作区。请在客户端核对登录信息后再继续任务。",
       "completed": "切换完成",
       "needsAttention": "需要处理",
       "steps": {
@@ -7883,6 +7914,7 @@
       "firstResponseHint": "新的 Responses 流式请求在网关处理完请求体后开始计首响，直至首个有效上游事件，跳过保活和限额通知。",
       "unavailable": "此请求暂无诊断详情，可稍后刷新。旧请求不会补录。",
       "attempts": "尝试轨迹",
+      "accountQueueTimeout": "本地账号并发已满，排队超时。本次请求未发送到上游。",
       "noAttempts": "未记录尝试轨迹。",
       "detailTruncated": "诊断超出容量限制，部分记录已省略。",
       "payloads": "请求快照",
@@ -8557,7 +8589,7 @@
       "appPath": "Trae 路径"
     },
     "codebuddyCn": {
-      "appPath": "CodeBuddy CN 路径"
+      "appPath": "WorkBuddy Code CN 路径"
     },
     "workbuddy": {
       "title": "WorkBuddy 设置",
@@ -9780,7 +9812,7 @@
       "cliCheckFailed": "无法检测 CodeBuddy CLI。",
       "accountMissing": "找不到已保存的账号。",
       "accountUnreadable": "无法读取已保存的账号。",
-      "credentialMissing": "该账号缺少访问令牌，请在 CodeBuddy 或 CodeBuddy CN 中重新授权。",
+      "credentialMissing": "该账号缺少访问令牌，请在 CodeBuddy 或 WorkBuddy Code CN 中重新授权。",
       "workingDirInvalid": "请选择已存在的工作目录。",
       "nameRequired": "请输入实例名称。",
       "instanceMissing": "找不到该实例。",
@@ -9798,25 +9830,25 @@
     "followDisabled": "终端跟随未开启"
   },
   "codebuddyCn": {
-    "title": "CodeBuddy CN 账号管理",
-    "noAccounts": "暂无 CodeBuddy CN 账号",
-    "addAccount": "添加 CodeBuddy CN 账号",
-    "search": "搜索 CodeBuddy CN 账号...",
-    "oauthDesc": "点击下方按钮将在浏览器中打开 CodeBuddy CN 授权页面。",
-    "tokenDesc": "粘贴 CodeBuddy CN 的 access token：",
+    "title": "WorkBuddy Code CN 账号管理",
+    "noAccounts": "暂无 WorkBuddy Code CN 账号",
+    "addAccount": "添加 WorkBuddy Code CN 账号",
+    "search": "搜索 WorkBuddy Code CN 账号...",
+    "oauthDesc": "点击下方按钮将在浏览器中打开 WorkBuddy Code CN 授权页面。",
+    "tokenDesc": "粘贴 WorkBuddy Code CN 的 access token：",
     "flowNotice": {
-      "title": "CodeBuddy CN 账号管理说明（点击展开/收起）",
-      "desc": "切换账号需读取 CodeBuddy CN 本地认证存储并调用系统凭据服务进行加解密，数据仅在本地处理。",
-      "permission": "权限范围：读取 CodeBuddy CN 认证数据库 (state.vscdb)，调用系统凭据能力（macOS Keychain / Windows DPAPI / Linux Secret Service）进行解密/回写。",
+      "title": "WorkBuddy Code CN 账号管理说明（点击展开/收起）",
+      "desc": "切换账号需读取 WorkBuddy Code CN 本地认证存储并调用系统凭据服务进行加解密，数据仅在本地处理。",
+      "permission": "权限范围：读取 WorkBuddy Code CN 认证数据库 (state.vscdb)，调用系统凭据能力（macOS Keychain / Windows DPAPI / Linux Secret Service）进行解密/回写。",
       "network": "登录、续期和查询额度时，会向 copilot.tencent.com 或 codebuddy.cn 发送所需的账号令牌。扫码登录还会访问微信服务。登录文件和系统密钥保留在本机。"
     },
     "import": {
-      "localDesc": "支持从本机 CodeBuddy CN 客户端或 JSON 文件导入账号数据。",
-      "localClient": "从本机 CodeBuddy CN 导入"
+      "localDesc": "支持从本机 WorkBuddy Code CN 客户端或 JSON 文件导入账号数据。",
+      "localClient": "从本机 WorkBuddy Code CN 导入"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "CodeBuddy CN 应用多开仅支持 macOS、Windows 和 Linux。"
+        "descPlatform": "WorkBuddy Code CN 应用多开仅支持 macOS、Windows 和 Linux。"
       }
     },
     "syncFailed": "同步失败: {{error}}",

@@ -106,6 +106,7 @@ import { useMinimaxCodeInstanceStore } from '../stores/useMinimaxCodeInstanceSto
 import { useZcodeInstanceStore } from '../stores/useZcodeInstanceStore';
 import { useT3codeInstanceStore } from '../stores/useT3codeInstanceStore';
 import { ALL_PLATFORM_IDS, isAccountPlatform, isPlatformAvailable, PLATFORM_PAGE_MAP, PlatformId } from '../types/platform';
+import { getTraeAccountPlatformId } from '../types/trae';
 import type { InstanceProfile } from '../types/instance';
 import { isPrivacyModeEnabledByDefault, maskSensitiveValue } from '../utils/privacy';
 import { getPlatformLabel, renderPlatformIcon } from '../utils/platformMeta';
@@ -366,6 +367,7 @@ export function FloatingCardWindow() {
     accounts: traeAccounts,
     currentAccountId: traeCurrentId,
   } = useTraeAccountStore();
+  const [traeCurrentAccountIds, setTraeCurrentAccountIds] = useState<Partial<Record<TraePlatformId, string | null>>>({});
   const {
     accounts: workbuddyAccounts,
     currentAccountId: workbuddyCurrentId,
@@ -483,10 +485,18 @@ export function FloatingCardWindow() {
 
     const bindFloatingCardContext = async () => {
       await syncFloatingCardContext();
-      unlistenFocus = await listen(TauriEvent.WINDOW_FOCUS, async () => {
+      if (disposed) return;
+      const stop = await listen(TauriEvent.WINDOW_FOCUS, async () => {
+        if (disposed) return;
         await syncFloatingCardContext();
+        if (disposed) return;
         void triggerFocusReconcile();
       });
+      if (disposed) {
+        stop();
+        return;
+      }
+      unlistenFocus = stop;
     };
 
     void bindFloatingCardContext();
@@ -628,9 +638,18 @@ export function FloatingCardWindow() {
         case 'trae':
         case 'trae_solo':
         case 'trae_cn':
-        case 'trae_solo_cn':
-          await useTraeAccountStore.getState().fetchAccounts();
+        case 'trae_solo_cn': {
+          const [, variantCurrentId] = await Promise.all([
+            useTraeAccountStore.getState().fetchAccounts(),
+            traeService.getTraeCurrentAccountId(platformId).catch(() => null),
+          ]);
+          setTraeCurrentAccountIds((prev) => (
+            prev[platformId] === variantCurrentId
+              ? prev
+              : { ...prev, [platformId]: variantCurrentId }
+          ));
           break;
+        }
         case 'workbuddy_ai':
           await useWorkbuddyAiAccountStore.getState().fetchAccounts();
           break;
@@ -660,9 +679,10 @@ export function FloatingCardWindow() {
     let unlistenActivePlatformFocus: (() => void) | null = null;
 
     const bindAccountSyncListeners = async () => {
-      unlistenAccountsChanged = await listen<AccountSyncEventPayload>(
+      const stopAccountsChanged = await listen<AccountSyncEventPayload>(
         ACCOUNTS_CHANGED_EVENT,
         async (event) => {
+          if (disposed) return;
           const payload = event.payload;
           if (
             !payload ||
@@ -700,10 +720,16 @@ export function FloatingCardWindow() {
           }
         },
       );
+      if (disposed) {
+        stopAccountsChanged();
+        return;
+      }
+      unlistenAccountsChanged = stopAccountsChanged;
 
-      unlistenCurrentAccountChanged = await listen<AccountSyncEventPayload>(
+      const stopCurrentAccountChanged = await listen<AccountSyncEventPayload>(
         CURRENT_ACCOUNT_CHANGED_EVENT,
         async (event) => {
+          if (disposed) return;
           const payload = event.payload;
           if (
             !payload ||
@@ -742,10 +768,16 @@ export function FloatingCardWindow() {
           }));
         },
       );
+      if (disposed) {
+        stopCurrentAccountChanged();
+        return;
+      }
+      unlistenCurrentAccountChanged = stopCurrentAccountChanged;
 
-      unlistenActivePlatformFocus = await listen<ActivePlatformFocusPayload>(
+      const stopActivePlatformFocus = await listen<ActivePlatformFocusPayload>(
         ACTIVE_PLATFORM_FOCUS_EVENT,
         (event) => {
+          if (disposed) return;
           const payload = event.payload;
           if (!payload?.platformId || instanceContext) {
             return;
@@ -759,6 +791,11 @@ export function FloatingCardWindow() {
           setSelectedPlatform(payload.platformId);
         },
       );
+      if (disposed) {
+        stopActivePlatformFocus();
+        return;
+      }
+      unlistenActivePlatformFocus = stopActivePlatformFocus;
     };
 
     void bindAccountSyncListeners();
@@ -849,7 +886,13 @@ export function FloatingCardWindow() {
 
     const bindGeneralConfig = async () => {
       await loadGeneralConfig();
-      unlistenFocus = await listen(TauriEvent.WINDOW_FOCUS, loadGeneralConfig);
+      if (disposed) return;
+      const stop = await listen(TauriEvent.WINDOW_FOCUS, loadGeneralConfig);
+      if (disposed) {
+        stop();
+        return;
+      }
+      unlistenFocus = stop;
     };
 
     void bindGeneralConfig();
@@ -952,9 +995,25 @@ export function FloatingCardWindow() {
     () => resolveCurrentAccountById(t3codeAccounts, t3codeCurrentId),
     [t3codeAccounts, t3codeCurrentId],
   );
+  const traeVariantAccounts = useMemo(
+    () => (
+      isTraeSuitePlatform(selectedPlatform)
+        ? traeAccounts.filter((account) => getTraeAccountPlatformId(account) === selectedPlatform)
+        : traeAccounts
+    ),
+    [selectedPlatform, traeAccounts],
+  );
   const traeCurrent = useMemo(
-    () => resolveCurrentAccountById(traeAccounts, traeCurrentId),
-    [traeAccounts, traeCurrentId],
+    () => {
+      if (!isTraeSuitePlatform(selectedPlatform)) {
+        return resolveCurrentAccountById(traeAccounts, traeCurrentId);
+      }
+      const variantCurrentId = traeCurrentAccountIds[selectedPlatform] !== undefined
+        ? traeCurrentAccountIds[selectedPlatform] ?? null
+        : (selectedPlatform === 'trae' ? traeCurrentId : null);
+      return resolveCurrentAccountById(traeVariantAccounts, variantCurrentId);
+    },
+    [selectedPlatform, traeAccounts, traeCurrentAccountIds, traeCurrentId, traeVariantAccounts],
   );
   const workbuddyCurrent = useMemo(
     () => resolveCurrentAccountById(workbuddyAccounts, workbuddyCurrentId),
@@ -1047,7 +1106,7 @@ export function FloatingCardWindow() {
       case 'trae_cn':
       case 'trae_solo_cn':
         return {
-          accounts: traeAccounts,
+          accounts: traeVariantAccounts,
           actualCurrentAccount: traeCurrent,
         };
       case 'workbuddy_ai':
@@ -1109,9 +1168,11 @@ export function FloatingCardWindow() {
     kiroAccounts,
     kiroCurrent,
     qoderAccounts,
+    qoderCnAccounts,
+    qoderCnCurrent,
     qoderCurrent,
     selectedPlatform,
-    traeAccounts,
+    traeVariantAccounts,
     traeCurrent,
     windsurfAccounts,
     windsurfCurrent,
@@ -1177,7 +1238,7 @@ export function FloatingCardWindow() {
       case 'trae_solo':
       case 'trae_cn':
       case 'trae_solo_cn':
-        return getRecommendedTraeAccount(traeAccounts, effectiveCurrentId);
+        return getRecommendedTraeAccount(traeVariantAccounts, effectiveCurrentId);
       case 'workbuddy_ai':
         return getRecommendedWorkbuddyAccount(workbuddyAiAccounts, effectiveCurrentId);
       case 'workbuddy':
@@ -1203,8 +1264,9 @@ export function FloatingCardWindow() {
     kiroAccounts,
     minimaxCodeAccounts,
     qoderAccounts,
+    qoderCnAccounts,
     selectedPlatform,
-    traeAccounts,
+    traeVariantAccounts,
     windsurfAccounts,
     workbuddyAiAccounts,
     workbuddyAccounts,
@@ -1331,6 +1393,7 @@ export function FloatingCardWindow() {
     kiroAccounts,
     minimaxCodeAccounts,
     qoderAccounts,
+    qoderCnAccounts,
     selectedPlatform,
     t,
     traeAccounts,
@@ -1623,6 +1686,13 @@ export function FloatingCardWindow() {
             if (isTraeSuitePlatform(selectedPlatform)) {
               await traeService.injectTraeAccount(viewedAccount.id, selectedPlatform);
               await useTraeAccountStore.getState().fetchAccounts();
+              const variantCurrentId = await traeService
+                .getTraeCurrentAccountId(selectedPlatform)
+                .catch(() => null);
+              setTraeCurrentAccountIds((prev) => ({
+                ...prev,
+                [selectedPlatform]: variantCurrentId,
+              }));
             }
             break;
           case 'workbuddy_ai':

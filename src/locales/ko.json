@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "화면 구성",
+    "classic": "기존 화면",
+    "modern": "새 화면",
+    "shared": "계정, 설정 및 데이터는 그대로 유지됩니다.",
+    "hint": "설정 → 모양에서 언제든지 화면 구성을 바꿀 수 있습니다.",
+    "choose": "화면 레이아웃 선택",
+    "classicSummary": "대시보드와 카드에 바로 표시되는 작업",
+    "modernSummary": "작업 공간과 맞춤형 바로 가기"
+  },
   "workspaceUi": {
     "frequent": "자주 사용",
     "recent": "최근 사용",
@@ -552,6 +562,22 @@
     "remainingQuota": "남은 할당량",
     "secondUnit": "초",
     "diagnosticOriginal": "오류 원문",
+    "quickActions": {
+      "customize": "빠른 작업 설정",
+      "pin": "맨 앞에 고정",
+      "unpin": "고정 해제",
+      "reorder": "드래그하여 순서 변경",
+      "auto": "공간이 있으면 표시",
+      "hide": "더보기에만 표시",
+      "fill": "남는 공간 자동 채우기",
+      "provider": "공급자 전환",
+      "path": "실행 경로",
+      "failed": "저장하지 못했습니다. 다시 시도하세요.",
+      "pinned": "고정됨",
+      "automatic": "공간이 있으면 표시",
+      "more": "더보기에만 표시",
+      "shortOnSpace": "공간이 부족해 더보기에 표시됨"
+    },
     "moreActions": "추가 작업",
     "activeFilters": "필터 · {{count}}",
     "commonSettings": "자주 쓰는 설정",
@@ -1083,7 +1109,7 @@
         "manualCallbackLabel": "수동으로 콜백 URL 입력",
         "manualCallbackPlaceholder": "전체 콜백 URL을 붙여넣으세요. 예: http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "WeChat 개발자 도구로 로그인",
-        "devtoolsDesc": "WeChat으로 QR 코드를 스캔하고 로그인을 확인하면 CodeBuddy CN 계정이 추가됩니다."
+        "devtoolsDesc": "WeChat으로 QR 코드를 스캔하고 로그인을 확인하면 WorkBuddy Code CN 계정이 추가됩니다."
       },
       "refreshAll": "전체 새로고침",
       "accountListFailed": "계정 목록을 불러올 수 없습니다",
@@ -1378,6 +1404,7 @@
       "settings": "설정"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
     "accounts": "계정 관리",
@@ -1403,7 +1430,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN​",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN​",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "zed": "Zed 플랫폼",
     "expandSidebar": "사이드바 확장",
@@ -1481,7 +1508,7 @@
     "editChildPlatform": "하위 플랫폼 편집",
     "setAsDefaultInGroup": "이 그룹의 기본 플랫폼으로 설정",
     "removeFromGroup": "그룹에서 제거",
-    "sidebarSelectedUnlimited": "선택됨 ({count})",
+    "sidebarSelectedUnlimited": "선택됨 ({{count}})",
     "tipWithGroupsUnlimited": "선택한 플랫폼 및 그룹을 수동으로 정렬합니다",
     "enabledToggle": "사용",
     "groupEnabledHint": "이 그룹의 모든 플랫폼을 함께 켜거나 끕니다",
@@ -2154,14 +2181,14 @@
       "currentAccountRefreshRequiresAutoRefresh": "현재 계정 새로 고침을 설정하려면 먼저 \"할당량 자동 새로 고침\"을 활성화하세요.",
       "currentAccountRefreshManagedByQuotaCapsule": "할당량 표시가 실시간으로 업데이트 중입니다. 동기화가 중단되면 백그라운드 새로 고침이 재개됩니다.",
       "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "할당량 표시를 통해 실시간 업데이트가 활성화되어 있습니다. 연결이 끊겼을 때 백그라운드 폴백 폴링이 필요한 경우에만 \"할당량 자동 새로 고침\"을 활성화하세요.",
-      "codebuddyCnAppPath": "CodeBuddy CN 앱 경로",
+      "codebuddyCnAppPath": "WorkBuddy Code CN 앱 경로",
       "codebuddyCnAppPathDesc": "비워두면 기본 경로를 사용합니다",
       "codebuddyCnAppPathPlaceholder": "기본 경로",
-      "codebuddyCnAutoRefresh": "CodeBuddy CN 자동 할당량 갱신",
+      "codebuddyCnAutoRefresh": "WorkBuddy Code CN 자동 할당량 갱신",
       "codebuddyCnAutoRefreshDesc": "백그라운드 자동 갱신 빈도",
       "codebuddyCnPathReset": "기본값으로 초기화",
       "codebuddyCnPathSelect": "선택",
-      "codebuddyCnSettingsTitle": "CodeBuddy CN 설정",
+      "codebuddyCnSettingsTitle": "WorkBuddy Code CN 설정",
       "zcodeAppPath": "ZCode 실행 경로",
       "zcodeAppPathDesc": "비워 두면 기본 경로를 사용합니다",
       "qoderAppPath": "Qoder 앱 경로",
@@ -3957,6 +3984,8 @@
         "waitSeconds": "각 세션이 준비될 때까지 최대 대기 시간(초)",
         "quotaRecovery": "이 계정의 할당량이 복구되면 이어서 실행",
         "quotaRecoveryHint": "할당량을 새로 고칠 때 Cockpit은 이 세션에서 실행 중인 턴을 기록합니다. 할당량 소진으로 해당 턴이 실패하면 같은 계정과 작업 공간에서 다시 실행할 수 있을 때 이어서 실행할 프롬프트를 한 번만 보냅니다. Cockpit에서 시작한 데스크톱 세션이 필요합니다.",
+        "quotaSwitch": "자동 계정 전환 후에도 재개",
+        "quotaSwitchHint": "자동 전환과 할당량 새로 고침이 필요합니다. 지정한 대화와 문맥이 전환 범위의 다른 계정이나 작업 영역으로 전송될 수 있습니다. 수동 전환에는 적용되지 않습니다.",
         "allRunning": "종료 직전 실행 중이던 모든 세션",
         "allRunningHint": "데스크톱 인스턴스 전용입니다. Codex의 자동 재개를 기다린 뒤 이번 종료로 중단된 채 남아 있는 세션에만 아래 프롬프트를 한 번씩 보냅니다.",
         "title": "세션 이어서 실행",
@@ -4968,7 +4997,7 @@
       "quotaSkipped": "건너뜀",
       "quotaExhausted": "할당량을 소진하여 건너뜀",
       "scheduleQuotaResetHint": "계정의 최근 기록된 할당량 초기화 시간을 기준으로 작업이 실행됩니다. Codex 자동 새로고침 간격은 기존 설정을 유지합니다.",
-      "scheduleQuotaResetSummary": "할당량 초기화 후 실행",
+      "scheduleQuotaResetSummary": "할당량 초기화 후 실행 ({{window}})",
       "quotaResetWindowLabel": "리셋 윈도우 트리거 조건",
       "quotaResetWindowHint": "primary_window는 일반적으로 5시간 할당량을 의미합니다. 무료 사용자에서는 primary_window가 주간 할당량을 의미할 수 있으며, 구독에 따라 달라질 수 있습니다.",
       "quotaResetDelayLabel": "초기화 후 대기",
@@ -5966,6 +5995,8 @@
       "accessTokenOnlyUsableDetail": "구독 정보 엔드포인트는 제한되지만 할당량과 Codex 사용은 정상입니다"
     },
     "switchProgress": {
+      "desktopMismatch": "Codex 데스크톱 로그인 불일치",
+      "desktopMismatchHint": "설정은 저장되었지만 두 번의 확인 결과 Codex 데스크톱이 다른 계정이나 작업 공간을 사용하고 있습니다. 계속하기 전에 앱에서 로그인 정보를 확인하세요.",
       "completed": "전환 완료",
       "needsAttention": "조치 필요",
       "steps": {
@@ -7629,6 +7660,7 @@
       "firstResponseHint": "새 Responses 스트리밍 요청의 경우 게이트웨이가 요청 본문을 처리한 시점부터 첫 업스트림 응답 이벤트까지 측정합니다. 연결 유지 신호와 요청 빈도 제한 알림은 건너뜁니다.",
       "unavailable": "진단 정보가 아직 없습니다. 나중에 새로고침하세요. 과거 요청은 소급 기록하지 않습니다.",
       "attempts": "시도 이력",
+      "accountQueueTimeout": "계정 동시 요청 수 제한으로 로컬 대기 시간이 초과되었습니다. 요청이 업스트림으로 전송되지 않았습니다.",
       "noAttempts": "시도 이력이 기록되지 않았습니다.",
       "detailTruncated": "크기 제한으로 일부 진단 기록이 생략되었습니다.",
       "payloads": "요청 스냅샷",
@@ -8161,7 +8193,7 @@
       "appPath": "Trae 경로"
     },
     "codebuddyCn": {
-      "appPath": "CodeBuddy CN 경로"
+      "appPath": "WorkBuddy Code CN 경로"
     },
     "workbuddy": {
       "title": "WorkBuddy 설정",
@@ -9092,7 +9124,7 @@
       "cliCheckFailed": "CodeBuddy CLI의 설치 여부를 확인하지 못했습니다.",
       "accountMissing": "저장된 계정을 찾을 수 없습니다.",
       "accountUnreadable": "저장된 계정을 읽을 수 없습니다.",
-      "credentialMissing": "이 계정에 액세스 토큰이 없습니다. CodeBuddy 또는 CodeBuddy CN에서 다시 인증하세요.",
+      "credentialMissing": "이 계정에 액세스 토큰이 없습니다. CodeBuddy 또는 WorkBuddy Code CN에서 다시 인증하세요.",
       "workingDirInvalid": "기존 작업 폴더를 선택하세요.",
       "nameRequired": "인스턴스 이름을 입력하세요.",
       "instanceMissing": "인스턴스를 찾을 수 없습니다.",
@@ -9104,25 +9136,25 @@
     }
   },
   "codebuddyCn": {
-    "title": "CodeBuddy CN 계정 관리",
-    "noAccounts": "CodeBuddy CN 계정이 없습니다",
-    "addAccount": "CodeBuddy CN 계정 추가",
-    "search": "CodeBuddy CN 계정 검색...",
-    "oauthDesc": "아래 버튼을 클릭하면 브라우저에서 CodeBuddy CN 인증 페이지를 엽니다.",
-    "tokenDesc": "CodeBuddy CN access token을 붙여 넣으세요:",
+    "title": "WorkBuddy Code CN 계정 관리",
+    "noAccounts": "WorkBuddy Code CN 계정이 없습니다",
+    "addAccount": "WorkBuddy Code CN 계정 추가",
+    "search": "WorkBuddy Code CN 계정 검색...",
+    "oauthDesc": "아래 버튼을 클릭하면 브라우저에서 WorkBuddy Code CN 인증 페이지를 엽니다.",
+    "tokenDesc": "WorkBuddy Code CN access token을 붙여 넣으세요:",
     "flowNotice": {
-      "title": "CodeBuddy CN 계정 관리 안내 (클릭하여 펼치기/접기)",
-      "desc": "계정 전환 시 CodeBuddy CN 로컬 인증 저장소를 읽고 시스템 자격 증명 서비스를 호출해 복호화 및 재암호화를 수행해야 합니다. 데이터는 로컬에서만 처리됩니다.",
-      "permission": "권한 범위: CodeBuddy CN 인증 데이터베이스(state.vscdb)를 읽고, 시스템 자격 증명 기능(macOS Keychain / Windows DPAPI / Linux Secret Service)을 호출하여 복호화 및 다시 쓰기를 수행합니다.",
+      "title": "WorkBuddy Code CN 계정 관리 안내 (클릭하여 펼치기/접기)",
+      "desc": "계정 전환 시 WorkBuddy Code CN 로컬 인증 저장소를 읽고 시스템 자격 증명 서비스를 호출해 복호화 및 재암호화를 수행해야 합니다. 데이터는 로컬에서만 처리됩니다.",
+      "permission": "권한 범위: WorkBuddy Code CN 인증 데이터베이스(state.vscdb)를 읽고, 시스템 자격 증명 기능(macOS Keychain / Windows DPAPI / Linux Secret Service)을 호출하여 복호화 및 다시 쓰기를 수행합니다.",
       "network": "로그인, 인증 갱신 및 할당량 확인 시 필요한 계정 토큰을 copilot.tencent.com 또는 codebuddy.cn으로 전송합니다. QR 코드로 로그인할 때는 WeChat에도 연결합니다. 로그인 파일과 시스템 키는 이 기기에 보관됩니다."
     },
     "import": {
-      "localDesc": "로컬 CodeBuddy CN 클라이언트 또는 JSON 파일에서 계정 데이터를 가져올 수 있습니다.",
-      "localClient": "로컬 CodeBuddy CN에서 가져오기"
+      "localDesc": "로컬 WorkBuddy Code CN 클라이언트 또는 JSON 파일에서 계정 데이터를 가져올 수 있습니다.",
+      "localClient": "로컬 WorkBuddy Code CN에서 가져오기"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "CodeBuddy CN 다중 인스턴스는 macOS, Windows, Linux에서만 지원됩니다."
+        "descPlatform": "WorkBuddy Code CN 다중 인스턴스는 macOS, Windows, Linux에서만 지원됩니다."
       }
     },
     "syncFailed": "동기화 실패: {{error}}",

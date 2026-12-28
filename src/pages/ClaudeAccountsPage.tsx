@@ -9,7 +9,7 @@ import { AccountGuide, EmptyGuide } from '../components/account-guide/AccountGui
 import { AccountCard, AccountCardMeta, AccountTags } from '../components/platform/AccountAppearance';
 import { refreshClaudeAccounts } from '../utils/accountRefreshBatch';
 import { AccountOverviewToolbar } from '../components/AccountOverviewToolbar';
-import { ResponsiveDisclosure } from '../components/ResponsiveDisclosure';
+import { QuickActions } from '../components/quick-actions/QuickActions';
 import { ProviderAccountProxyButton } from '../components/codex/ProviderAccountProxyButton';
 import { LaunchPathSettingsButton } from '../components/LaunchPathSettingsButton';
 import { useDurableUiBooleanSetting, useDurableUiSetting } from '../hooks/useDurableUiSetting';
@@ -1252,7 +1252,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
       await store.fetchAccounts();
       setMessage({
         text: t('claude.desktopOAuth.importSuccess', 'Claude 登录态已导入：{{name}}', {
-          name: account.email,
+          name: maskAccountText(getClaudeAccountDisplayEmail(account)),
         }),
       });
       guideAdded('claude_manager', account);
@@ -2120,7 +2120,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
   const renderAccountNoteButton = (account: ClaudeAccount, className = 'codex-account-note-chip') => {
     const hasNote = Boolean(account.account_note?.trim());
     return (
-      <button
+      <button data-quick="note"
         type="button"
         className={`${className} ${hasNote ? 'has-note' : 'empty-note'}`}
         onClick={() => openAccountNoteModal(account)}
@@ -2154,7 +2154,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
     const buttonClass = variant === 'card' ? 'card-action-btn' : 'action-btn';
     const editActions = (
       <>
-        <button
+        <button data-quick="tags"
           className={buttonClass}
           onClick={() => setTagAccountId(account.id)}
           title={t('accounts.editTags', '编辑标签')}
@@ -2166,7 +2166,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
           `${buttonClass} ${account.account_note?.trim() ? 'active' : ''}`,
         )}
         {isDesktopGateway && (
-          <button
+          <button data-quick="edit"
             className={buttonClass}
             onClick={() => loadDesktopGatewayEditor(account)}
             title={t('common.edit', '编辑')}
@@ -2177,7 +2177,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
       </>
     );
     const exportAction = canExportJson && (
-      <button data-card-more
+      <button data-quick="export"
         className={buttonClass}
         onClick={() => void handleExport([account.id])}
         title={t('common.shared.export.title', '导出')}
@@ -2186,7 +2186,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
       </button>
     );
     const deleteAction = (
-      <button data-card-more
+      <button data-quick="delete" data-quick-menu
         className={`${buttonClass} danger`}
         onClick={() =>
           setDeleteConfirm({
@@ -2201,8 +2201,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
       </button>
     );
     return (
-      <CardCommands card={variant === "card"} label={!remoteClaudeCtx.isRemote && isCliSubPlatform ? t("common.cliQuickLaunch") : undefined} className={variant === 'card' ? 'card-actions' : 'action-buttons'}>
-        {variant === 'card' && editActions}
+      <CardCommands platform={`claude.${activeSubPlatform}`} card={variant === "card"} label={!remoteClaudeCtx.isRemote && isCliSubPlatform ? t("common.cliQuickLaunch") : undefined} className={variant === 'card' ? 'card-actions' : 'action-buttons'}>
         <button
           className={`${buttonClass} ${!isCurrent ? 'success' : ''}`}
           data-guide-use={account.id}
@@ -2246,7 +2245,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
             ? <RefreshCw size={14} className="loading-spinner" />
             : <Play size={14} />}
         </button>
-        <button
+        <button data-quick="refresh"
           className={buttonClass}
           onClick={() => void handleRefresh(account.id)}
           disabled={refreshing === account.id || isApiKeyUsageLoading}
@@ -2257,15 +2256,9 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
             className={refreshing === account.id || isApiKeyUsageLoading ? 'loading-spinner' : ''}
           />
         </button>
-        {variant === 'table' && (
-          <ResponsiveDisclosure variant="row">
-            {editActions}
-            {exportAction}
-            {deleteAction}
-          </ResponsiveDisclosure>
-        )}
-        {variant === 'card' && exportAction}
-        {variant === 'card' && deleteAction}
+        {editActions}
+        {exportAction}
+        {deleteAction}
       </CardCommands>
     );
   };
@@ -2661,16 +2654,16 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
               <AccountGuide platform={isDesktopSubPlatform ? 'claude_manager' : 'claude_cli'} ready={guideLoaded && !store.loading && !store.error}
                 accounts={currentSubPlatformAccounts} currentId={currentAccountId}
                 open={showAddModal} close={closeAddModal} busy={addModalBusy} />
-              <button
-                className="btn btn-secondary icon-only"
-                onClick={() => void handleRefreshAll()}
-                disabled={refreshingAll || subPlatformAccountsCount === 0}
-                title={t('common.shared.refreshAll', '刷新全部')}
-              >
-                <RefreshCw size={14} className={refreshingAll ? 'loading-spinner' : ''} />
-              </button>
-              <ResponsiveDisclosure>
-                <button
+              <QuickActions variant="toolbar" scope={`claude.${activeSubPlatform}.toolbar`}>
+                <button data-quick="refresh"
+                  className="btn btn-secondary icon-only"
+                  onClick={() => void handleRefreshAll()}
+                  disabled={refreshingAll || subPlatformAccountsCount === 0}
+                  title={t('common.shared.refreshAll', '刷新全部')}
+                >
+                  <RefreshCw size={14} className={refreshingAll ? 'loading-spinner' : ''} />
+                </button>
+                <button data-quick="privacy"
                   className="btn btn-secondary icon-only"
                   onClick={togglePrivacyMode}
                   title={privacyModeEnabled ? t('privacy.showSensitive', '显示邮箱') : t('privacy.hideSensitive', '隐藏邮箱')}
@@ -2678,7 +2671,7 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
                   {privacyModeEnabled ? <EyeOff size={14} /> : <Eye size={14} />}
                 </button>
                 {(selectedVisibleIds.length > 0 ? selectedExportableIds.length > 0 : filteredExportableIds.length > 0) && (
-                  <button
+                  <button data-quick="export"
                     className="btn btn-secondary export-btn icon-only"
                     onClick={() => void handleExport(selectedVisibleIds.length > 0 ? selectedExportableIds : filteredExportableIds)}
                     disabled={exportModal.preparing}
@@ -2691,9 +2684,9 @@ export function ClaudeAccountsPage({ subPlatform = 'desktop' }: ClaudeAccountsPa
                     <Upload size={14} />
                   </button>
                 )}
-                {isDesktopSubPlatform && <QuickSettingsPopover type="claude" />}
-                {!isDesktopSubPlatform && <LaunchPathSettingsButton app="claude_cli" iconOnly />}
-              </ResponsiveDisclosure>
+                {isDesktopSubPlatform && <QuickSettingsPopover data-quick="settings" data-quick-label={t("nav.settings")} type="claude" />}
+                {!isDesktopSubPlatform && <LaunchPathSettingsButton data-quick="path" data-quick-label={t("common.quickActions.path")} app="claude_cli" iconOnly />}
+              </QuickActions>
             </div>
           </AccountOverviewToolbar>
 

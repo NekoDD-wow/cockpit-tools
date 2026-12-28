@@ -19,6 +19,15 @@ function declarations(css: postcss.Root, selector: string) {
   return output;
 }
 
+test('Skills and MCP keep wheel scrolling inside the matrix without shrinking the vault', () => {
+  const tools = load('workspaceTools.css');
+  const page = load('../../pages/ClientExtensionsPage.css');
+  assert.equal(declarations(tools, '.workspace-shell .main-content.cx-page').flex, '1 1 0');
+  assert.equal(declarations(page, '.cx-page.main-content')['min-height'], '0');
+  assert.equal(declarations(page, '.cx-scroll').overflow, 'auto');
+  assert.equal(declarations(tools, '.workspace-shell .main-content.two-factor-query-page').flex, '1 0 auto');
+});
+
 // Resolve the sRGB token mixes used on the opaque workbench and selected row.
 function rgb(properties: Record<string, string>, token: string): number[] {
   const value = properties[token];
@@ -77,6 +86,11 @@ test('the workbench keeps readable small text on paper, navigation and highlight
         readable(tokens, '--settings-caption', '--settings-wash', skin);
         readable(tokens, '--settings-ink', '--settings-active', skin);
         readable(tokens, '--settings-ink', '--settings-paper', skin);
+      }
+      if (!dark) {
+        for (const tone of ['--ws-body', '--ws-caption']) {
+          for (const paper of ['--ws-paper', '--ws-ground', '--ws-active']) readable(palette, tone, paper);
+        }
       }
       readable(palette, '--ws-on-brand', '--ws-brand');
       readable(palette, '--ws-instrument-text', '--ws-instrument');

@@ -1,4 +1,14 @@
 {
+  "interfaceLayout": {
+    "title": "تخطيط الواجهة",
+    "classic": "كلاسيكي",
+    "modern": "حديث",
+    "shared": "تبقى الحسابات والإعدادات والبيانات كما هي.",
+    "hint": "يمكنك تبديل التخطيط في أي وقت من الإعدادات ← المظهر.",
+    "choose": "اختر تخطيط الواجهة",
+    "classicSummary": "لوحة معلومات وإجراءات مباشرة على البطاقات",
+    "modernSummary": "مساحة عمل واختصارات قابلة للتخصيص"
+  },
   "workspaceUi": {
     "frequent": "الأكثر استخدامًا",
     "recent": "المستخدمة مؤخرًا",
@@ -552,6 +562,22 @@
     "remainingQuota": "الحصة المتبقية",
     "secondUnit": "ث",
     "diagnosticOriginal": "نص الخطأ الأصلي",
+    "quickActions": {
+      "customize": "تخصيص الاختصارات",
+      "pin": "تثبيت في المقدمة",
+      "unpin": "إلغاء التثبيت",
+      "reorder": "اسحب لتغيير الترتيب",
+      "auto": "إظهار عند توفر مساحة",
+      "hide": "إظهار ضمن المزيد فقط",
+      "fill": "ملء المساحة المتاحة",
+      "provider": "تبديل المزوّد",
+      "path": "مسار التشغيل",
+      "failed": "تعذّر الحفظ. حاول مجددًا.",
+      "pinned": "مثبّتة",
+      "automatic": "إظهار عند توفر مساحة",
+      "more": "ضمن المزيد فقط",
+      "shortOnSpace": "ضمن المزيد حتى تتوفر مساحة"
+    },
     "moreActions": "مزيد من الإجراءات",
     "activeFilters": "عوامل التصفية · {{count}}",
     "commonSettings": "إعدادات شائعة",
@@ -1078,7 +1104,7 @@
         "manualCallbackLabel": "إدخال رابط رد النداء يدويًا",
         "manualCallbackPlaceholder": "الصق رابط رد النداء الكامل، مثل: http://localhost:1455/auth/callback?code=...&state=...",
         "devtoolsLogin": "تسجيل الدخول عبر أدوات مطوّري WeChat",
-        "devtoolsDesc": "امسح رمز QR باستخدام WeChat وأكّد تسجيل الدخول لإضافة حساب CodeBuddy CN."
+        "devtoolsDesc": "امسح رمز QR باستخدام WeChat وأكّد تسجيل الدخول لإضافة حساب WorkBuddy Code CN."
       },
       "refreshAll": "تحديث الكل",
       "accountListFailed": "تعذر تحميل قائمة الحسابات",
@@ -1426,6 +1452,7 @@
       "settings": "الإعدادات"
     },
     "gemini": "Gemini",
+    "workbuddy": "WorkBuddy",
     "workbuddyAi": "WorkBuddy AI",
     "overview": "Antigravity IDE​",
     "accounts": "إدارة الحسابات",
@@ -1451,7 +1478,7 @@
     "traeSolo": "TraeWork",
     "traeCn": "Trae CN​",
     "traeSoloCn": "TraeWork CN",
-    "codebuddyCn": "CodeBuddy CN​",
+    "codebuddyCn": "WorkBuddy Code CN",
     "minimaxcode": "MiniMax Code",
     "zed": "منصة Zed",
     "expandSidebar": "توسيع الشريط الجانبي",
@@ -1529,7 +1556,7 @@
     "editChildPlatform": "تحرير المنصة الفرعية",
     "setAsDefaultInGroup": "تعيينها كمنصة افتراضية في هذه المجموعة",
     "removeFromGroup": "إزالة من المجموعة",
-    "sidebarSelectedUnlimited": "محدد ({count})",
+    "sidebarSelectedUnlimited": "محدد ({{count}})",
     "tipWithGroupsUnlimited": "فرز المنصات والمجموعات المحددة يدوياً",
     "enabledToggle": "مفعّل",
     "groupEnabledHint": "تفعيل أو تعطيل جميع منصات المجموعة",
@@ -2202,14 +2229,14 @@
       "currentAccountRefreshRequiresAutoRefresh": "فعّل أولاً \"التحديث التلقائي للحصة\" حتى تتمكن من إعداد تحديث الحساب الحالي.",
       "currentAccountRefreshManagedByQuotaCapsule": "مؤشر الحصة يحدّثها مباشرةً. يُستأنف التحديث في الخلفية عند توقف المزامنة.",
       "currentAccountRefreshQuotaCapsuleActiveDisabledFallback": "التحديث المباشر نشط عبر مؤشر الحصة. فعّل \"التحديث التلقائي للحصة\" فقط إذا أردت استطلاعاً احتياطياً في الخلفية عند الانفصال.",
-      "codebuddyCnAppPath": "مسار تطبيق CodeBuddy CN",
+      "codebuddyCnAppPath": "مسار تطبيق WorkBuddy Code CN",
       "codebuddyCnAppPathDesc": "يُستخدم المسار الافتراضي إذا تُرك فارغًا",
       "codebuddyCnAppPathPlaceholder": "المسار الافتراضي",
-      "codebuddyCnAutoRefresh": "تحديث تلقائي لحصة CodeBuddy CN",
+      "codebuddyCnAutoRefresh": "تحديث تلقائي لحصة WorkBuddy Code CN",
       "codebuddyCnAutoRefreshDesc": "تكرار التحديث التلقائي في الخلفية",
       "codebuddyCnPathReset": "إعادة تعيين إلى الافتراضي",
       "codebuddyCnPathSelect": "اختر",
-      "codebuddyCnSettingsTitle": "إعدادات CodeBuddy CN",
+      "codebuddyCnSettingsTitle": "إعدادات WorkBuddy Code CN",
       "zcodeAppPath": "مسار تشغيل ZCode",
       "zcodeAppPathDesc": "اتركه فارغًا لاستخدام المسار الافتراضي",
       "qoderAppPath": "مسار تطبيق Qoder",
@@ -4005,6 +4032,8 @@
         "waitSeconds": "أقصى مدة لانتظار جاهزية كل جلسة (بالثواني)",
         "quotaRecovery": "استئناف الجلسة عند تجدد حصة هذا الحساب",
         "quotaRecoveryHint": "عند تحديث الحصة، يتتبّع Cockpit الدور الجاري في هذه الجلسة. إذا فشل بسبب نفاد الحصة، يرسل Cockpit مطالبة المتابعة مرة واحدة عند إمكان المتابعة بالحساب نفسه وفي مساحة العمل نفسها. يتطلب ذلك جلسة سطح مكتب بدأها Cockpit.",
+        "quotaSwitch": "المتابعة أيضًا بعد تبديل الحساب تلقائيًا",
+        "quotaSwitchHint": "يتطلب التبديل التلقائي وتحديث الحصة. قد تُرسل المحادثة المحددة وسياقها إلى حساب أو مساحة عمل أخرى ضمن نطاق التبديل المسموح. لا يفعّل التبديل اليدوي هذا الخيار.",
         "allRunning": "كل الجلسات التي كانت قيد التنفيذ قبل الإيقاف",
         "allRunningHint": "لنسخ سطح المكتب فقط. بعد انتظار الاستئناف التلقائي من Codex، تُرسل التعليمة أدناه مرة واحدة إلى كل جلسة ما زالت منقطعة بسبب هذا الإيقاف.",
         "title": "استئناف الجلسة",
@@ -5016,7 +5045,7 @@
       "quotaSkipped": "تم التخطي",
       "quotaExhausted": "تم التخطي لاستنفاد الحصة",
       "scheduleQuotaResetHint": "تعمل المهمة وفق آخر موعد مسجل لإعادة تعيين حصة الحساب. يبقى فاصل التحديث التلقائي لـ Codex كما هو.",
-      "scheduleQuotaResetSummary": "التشغيل بعد إعادة تعيين الحصة",
+      "scheduleQuotaResetSummary": "التشغيل بعد إعادة تعيين الحصة ({{window}})",
       "quotaResetWindowLabel": "شرط تفعيل نافذة إعادة التعيين",
       "quotaResetWindowHint": "عادةً ما يشير primary_window إلى حصة 5 ساعات. لدى المستخدم المجاني قد يشير primary_window إلى الحصة الأسبوعية، وقد يختلف حسب الاشتراك.",
       "quotaResetDelayLabel": "التأخير بعد التجديد",
@@ -6014,6 +6043,8 @@
       "accessTokenOnlyUsableDetail": "واجهة الاشتراك محدودة، لكن الحصة واستخدام Codex يعملان بشكل طبيعي"
     },
     "switchProgress": {
+      "desktopMismatch": "عدم تطابق تسجيل الدخول في تطبيق Codex",
+      "desktopMismatchHint": "حُفظت الإعدادات، لكن فحصين أظهرا حسابًا أو مساحة عمل مختلفة في تطبيق Codex لسطح المكتب. تحقّق من تسجيل الدخول في التطبيق قبل المتابعة.",
       "completed": "اكتمل التبديل",
       "needsAttention": "يلزم إجراء",
       "steps": {
@@ -7677,6 +7708,7 @@
       "firstResponseHint": "في طلبات Responses الجديدة المتدفقة، يبدأ القياس بعد معالجة البوابة لمتن الطلب وينتهي عند أول حدث استجابة من الخادم المصدر، مع تجاوز إشارات إبقاء الاتصال وإشعارات حدود المعدل.",
       "unavailable": "لا توجد تفاصيل تشخيصية بعد. حدّث لاحقاً. لا تُستكمل الطلبات القديمة.",
       "attempts": "المحاولات",
+      "accountQueueTimeout": "انتهت مهلة الانتظار لبلوغ حد التزامن المحلي للحساب. لم يُرسل الطلب إلى الخادم.",
       "noAttempts": "لم يُسجل تسلسل المحاولات.",
       "detailTruncated": "حُذفت بعض التفاصيل التشخيصية بسبب حد الحجم.",
       "payloads": "لقطات الطلبات",
@@ -8209,7 +8241,7 @@
       "appPath": "مسار Trae"
     },
     "codebuddyCn": {
-      "appPath": "مسار CodeBuddy CN"
+      "appPath": "مسار WorkBuddy Code CN"
     },
     "workbuddy": {
       "title": "إعدادات WorkBuddy",
@@ -9140,7 +9172,7 @@
       "cliCheckFailed": "تعذّر التحقّق من توفر CodeBuddy CLI.",
       "accountMissing": "تعذّر العثور على الحساب المحفوظ.",
       "accountUnreadable": "تعذّرت قراءة الحساب المحفوظ.",
-      "credentialMissing": "لا يحتوي هذا الحساب على رمز وصول. أعد تفويضه في CodeBuddy أو CodeBuddy CN.",
+      "credentialMissing": "لا يحتوي هذا الحساب على رمز وصول. أعد تفويضه في CodeBuddy أو WorkBuddy Code CN.",
       "workingDirInvalid": "اختر مجلد عمل موجودًا.",
       "nameRequired": "أدخل اسمًا للمثيل.",
       "instanceMissing": "تعذّر العثور على المثيل.",
@@ -9152,25 +9184,25 @@
     }
   },
   "codebuddyCn": {
-    "title": "إدارة حسابات CodeBuddy CN",
-    "noAccounts": "لا توجد حسابات CodeBuddy CN",
-    "addAccount": "إضافة حساب CodeBuddy CN",
-    "search": "ابحث في حسابات CodeBuddy CN...",
-    "oauthDesc": "انقر الزر أدناه لفتح صفحة تفويض CodeBuddy CN في متصفحك.",
-    "tokenDesc": "ألصق رمز الوصول الخاص بـ CodeBuddy CN:",
+    "title": "إدارة حسابات WorkBuddy Code CN",
+    "noAccounts": "لا توجد حسابات WorkBuddy Code CN",
+    "addAccount": "إضافة حساب WorkBuddy Code CN",
+    "search": "ابحث في حسابات WorkBuddy Code CN...",
+    "oauthDesc": "انقر الزر أدناه لفتح صفحة تفويض WorkBuddy Code CN في متصفحك.",
+    "tokenDesc": "ألصق رمز الوصول الخاص بـ WorkBuddy Code CN:",
     "flowNotice": {
-      "title": "معلومات إدارة حسابات CodeBuddy CN (انقر للتوسيع/الطي)",
-      "desc": "يتطلب تبديل الحسابات قراءة تخزين مصادقة CodeBuddy CN المحلي واستدعاء خدمات بيانات الاعتماد في النظام لفك التشفير/إعادة التشفير. تتم معالجة البيانات محليًا فقط.",
-      "permission": "نطاق الأذونات: قراءة قاعدة بيانات مصادقة CodeBuddy CN (state.vscdb)، واستدعاء قدرات بيانات الاعتماد بالنظام (macOS Keychain / Windows DPAPI / Linux Secret Service) لفك التشفير/إعادة الكتابة.",
+      "title": "معلومات إدارة حسابات WorkBuddy Code CN (انقر للتوسيع/الطي)",
+      "desc": "يتطلب تبديل الحسابات قراءة تخزين مصادقة WorkBuddy Code CN المحلي واستدعاء خدمات بيانات الاعتماد في النظام لفك التشفير/إعادة التشفير. تتم معالجة البيانات محليًا فقط.",
+      "permission": "نطاق الأذونات: قراءة قاعدة بيانات مصادقة WorkBuddy Code CN (state.vscdb)، واستدعاء قدرات بيانات الاعتماد بالنظام (macOS Keychain / Windows DPAPI / Linux Secret Service) لفك التشفير/إعادة الكتابة.",
       "network": "عند تسجيل الدخول وتجديد الجلسة والتحقق من الحصة، تُرسل رموز الحساب اللازمة إلى copilot.tencent.com أو codebuddy.cn. يتصل تسجيل الدخول برمز QR أيضًا بخدمة WeChat. تبقى ملفات تسجيل الدخول ومفاتيح النظام على هذا الجهاز."
     },
     "import": {
-      "localDesc": "استيراد بيانات الحساب من عميل CodeBuddy CN المحلي أو من ملف JSON.",
-      "localClient": "استيراد من CodeBuddy CN المحلي"
+      "localDesc": "استيراد بيانات الحساب من عميل WorkBuddy Code CN المحلي أو من ملف JSON.",
+      "localClient": "استيراد من WorkBuddy Code CN المحلي"
     },
     "instances": {
       "unsupported": {
-        "descPlatform": "تعدد مثيلات CodeBuddy CN مدعوم فقط على macOS وWindows وLinux."
+        "descPlatform": "تعدد مثيلات WorkBuddy Code CN مدعوم فقط على macOS وWindows وLinux."
       }
     },
     "syncFailed": "فشل المزامنة: {{error}}",
@@ -11619,7 +11651,7 @@
       "rpcConnected": "RPC متصل",
       "noPlatformsAvailable": "لا توجد منصات أو حسابات مرتبطة مطابقة",
       "sharedCodebuddySlot": "خانة CodeBuddy مشتركة",
-      "sharedCodebuddySlotDesc": "يتشارك CodeBuddy وCodeBuddy CN خانة codebuddy واحدة داخل Orca؛ تفعيل أحدهما يبدّل الحساب النشط.",
+      "sharedCodebuddySlotDesc": "يتشارك CodeBuddy وWorkBuddy Code CN خانة codebuddy واحدة داخل Orca؛ تفعيل أحدهما يبدّل الحساب النشط.",
       "activeTag": "نشط",
       "useInOrca": "تفعيل في Orca",
       "removeConfirmDesc": "هل تريد إزالة {{name}} من قائمة Orca؟ لن يُحذف الحساب الأصلي من Cockpit."
