@@ -577,6 +577,10 @@ fn score_windows_candidate(
         return None;
     }
 
+    // Apply the same rule to registered apps, the running-process picker and auto-detection.
+    if exe_names_lower.contains("workbuddy.exe") && !workbuddy_desktop_path(path) {
+        return None;
+    }
     let path_lower = path.to_string_lossy().to_lowercase();
     let has_keyword = keywords_lower
         .iter()
@@ -944,7 +948,7 @@ fn windows_app_launch_signature(app: &str) -> Option<WindowsAppLaunchSignature> 
         }),
         "workbuddy" => Some(WindowsAppLaunchSignature {
             label: "WorkBuddy",
-            exe_names: &["WorkBuddy.exe"],
+            exe_names: &["WorkBuddy.exe", "WorkBuddy-app.exe"],
             command_names: &["workbuddy"],
             protocol_names: &["workbuddy"],
             display_keywords: &["workbuddy"],
@@ -1189,10 +1193,6 @@ fn running_app_candidate_matches(
         return false;
     }
 
-    if app == "workbuddy" && is_workbuddy_node_runtime(path) {
-        return false;
-    }
-
     #[cfg(target_os = "windows")]
     if let Some(platform) = windows_trae_platform_for_app(app) {
         if !windows_trae_candidate_matches_platform(path, platform) {
@@ -1212,7 +1212,6 @@ fn running_app_candidate_matches(
         .filter(|value| !value.is_empty())
         .collect::<Vec<String>>();
     score_windows_candidate(path, &exe_names_lower, &keywords_lower).is_some()
-        && (app != "workbuddy" || !workbuddy_install_is_international(path))
 }
 
 #[cfg(target_os = "windows")]

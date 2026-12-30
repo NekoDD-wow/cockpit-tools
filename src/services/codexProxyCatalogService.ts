@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { CodexAccount } from '../types/codex';
 import type { CodexProxyProbeResult } from './codexAccountProxyService';
-import { presentProxyEnginePrerequisite, proxyEnginePrerequisiteCode, proxyEnginePrerequisiteKey, withProxyEnginePrerequisite } from '../utils/codexProxyEnginePrerequisite';
+import { proxyEnginePrerequisiteKey, withProxyEnginePrerequisite } from '../utils/codexProxyEnginePrerequisite';
 
 export type ProxyTunBypassMode = 'auto' | 'physical_nic' | 'follow_system';
 export type ProxyNodeLatencyStatus = 'idle' | 'queued' | 'testing' | 'ok' | 'timeout' | 'failed' | 'unsupported';
@@ -136,15 +136,8 @@ function timed<T>(pending: Promise<T>, command: string, args?: Record<string, un
 }
 function call<T>(command: string, args?: Record<string, unknown>, timeoutMs = 60_000): Promise<T> {
   const request = timed(invoke<T>(command, args), command, args, timeoutMs);
-  if (command === 'codex_proxy_catalog_latency') {
-    // One temporary probe timing out says nothing about the installed engine.
-    return request.catch((error) => {
-      if (proxyEnginePrerequisiteCode(error) !== 'PROXY_ENGINE_TIMEOUT') presentProxyEnginePrerequisite(error);
-      throw error;
-    });
-  }
   // Reads, cancellation and removal remain available without an engine.
-  const guarded = ['codex_proxy_catalog_import', 'codex_proxy_catalog_import_file', 'codex_proxy_catalog_refresh', 'codex_proxy_catalog_bind', 'codex_proxy_catalog_probe', 'codex_proxy_catalog_batch_latency'];
+  const guarded = ['codex_proxy_catalog_import', 'codex_proxy_catalog_import_file', 'codex_proxy_catalog_refresh', 'codex_proxy_catalog_bind', 'codex_proxy_catalog_probe', 'codex_proxy_catalog_latency', 'codex_proxy_catalog_batch_latency'];
   return guarded.includes(command) ? withProxyEnginePrerequisite(request) : request;
 }
 function normalizeFileImportResult(raw: unknown): ProxyFileImportResult {
@@ -389,7 +382,7 @@ export function catalogErrorKey(error: unknown): string {
   if (code === 'PROXY_ENGINE_MISSING') return 'codex.proxy.engineMissing';
   if (code === 'PROXY_UNSUPPORTED_PROTOCOL') return 'codex.proxy.unsupportedProtocol';
   if (code === 'PROXY_ENGINE_CONFIG_INVALID') return 'codex.proxy.catalog.reasonInvalid';
-  if (code === 'PROXY_PROBE_TIMEOUT' || code === 'PROXY_ENGINE_TIMEOUT') return 'codex.proxy.probeTimeout';
+  if (code === 'PROXY_PROBE_TIMEOUT') return 'codex.proxy.probeTimeout';
   if (code === 'PROXY_PROBE_FAILED' || code === 'PROXY_PROBE_RESPONSE' || code === 'PROXY_ENGINE_STOPPED' || code === 'PROXY_RUNTIME_NOT_READY') return 'codex.proxy.probeFailed';
   if (code === 'PROXY_RUNTIME_BUSY' || code === 'PROXY_RUNTIME_STARTING') return 'codex.proxy.probeBusy';
   if (code === 'PROXY_RUNTIME_CAPACITY') return 'codex.proxy.runtimeCapacity';
